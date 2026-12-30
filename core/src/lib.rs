@@ -32,7 +32,7 @@ const DEFAULT_PUBLIC_TRACKERS: &[&str] = &[
     "udp://exodus.desync.com:6969/announce",
 ];
 
-const CLIENT_NAME_AND_VERSION: &str = "KiteTorrent 0.1.0";
+const CLIENT_NAME_AND_VERSION: &str = "KiteTorrent 0.1.1";
 const MIN_PEER_LIMIT: usize = 20;
 const MAX_PEER_LIMIT: usize = 500;
 const MAX_MAGNET_URI_LEN: usize = 16 * 1024;

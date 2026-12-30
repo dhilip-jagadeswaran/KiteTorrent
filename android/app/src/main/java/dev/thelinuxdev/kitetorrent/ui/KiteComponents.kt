@@ -1347,7 +1347,7 @@ fun SettingsScreen(
             title = { Text("Open Source & Build", style = MaterialTheme.typography.titleMedium, color = p.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DialogMetricRow("KiteTorrent for Android", "v0.1.0")
+                    DialogMetricRow("KiteTorrent for Android", "v0.1.1")
                     Spacer(modifier = Modifier.height(4.dp))
                     Text("Apache License 2.0", style = MaterialTheme.typography.titleSmall, color = p.textPrimary)
                     Text(
