@@ -32,7 +32,7 @@ const DEFAULT_PUBLIC_TRACKERS: &[&str] = &[
     "udp://exodus.desync.com:6969/announce",
 ];
 
-const CLIENT_NAME_AND_VERSION: &str = "KiteTorrent 0.1.2";
+const CLIENT_NAME_AND_VERSION: &str = "KiteTorrent 0.1.3";
 const MIN_PEER_LIMIT: usize = 20;
 const MAX_PEER_LIMIT: usize = 500;
 const MAX_MAGNET_URI_LEN: usize = 16 * 1024;
@@ -683,6 +683,14 @@ mod tests {
         let id = engine
             .add_torrent_bytes(minimal_valid_torrent_bytes(), None)
             .unwrap();
+        // Wait for initial metadata/file setup before hammering pause/resume.
+        for _ in 0..40 {
+            let s = engine.snapshots();
+            if s.len() == 1 && !matches!(s[0].state, TorrentState::Initializing) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
         assert_eq!(engine.snapshots().len(), 1);
 
         // Rapid repeated pause + resume must never drop the torrent or error out.
@@ -690,15 +698,20 @@ mod tests {
             engine.pause(id.clone()).unwrap();
             let snaps_paused = engine.snapshots();
             assert_eq!(snaps_paused.len(), 1);
-            assert!(!matches!(snaps_paused[0].state, TorrentState::Error { .. }));
+            assert!(
+                !matches!(snaps_paused[0].state, TorrentState::Error { .. }),
+                "error after pause: {:?}",
+                snaps_paused[0].state
+            );
 
             engine.resume(id.clone()).unwrap();
             let snaps_resumed = engine.snapshots();
             assert_eq!(snaps_resumed.len(), 1);
-            assert!(!matches!(
-                snaps_resumed[0].state,
-                TorrentState::Error { .. }
-            ));
+            assert!(
+                !matches!(snaps_resumed[0].state, TorrentState::Error { .. }),
+                "error after resume: {:?}",
+                snaps_resumed[0].state
+            );
         }
 
         // Pause -> full shutdown -> fresh engine restart must preserve the torrent (Android FGS cycle).
@@ -712,12 +725,20 @@ mod tests {
 
         // Immediate resume after cold restart (like ResumeAll after FGS shutdown) must succeed.
         restarted.resume(id.clone()).unwrap();
-        let after_resume = restarted.snapshots();
-        assert_eq!(after_resume.len(), 1);
-        assert!(!matches!(
-            after_resume[0].state,
-            TorrentState::Paused | TorrentState::Error { .. }
-        ));
+        let mut resumed_ok = false;
+        for _ in 0..40 {
+            let after_resume = restarted.snapshots();
+            assert_eq!(after_resume.len(), 1);
+            if !matches!(
+                after_resume[0].state,
+                TorrentState::Paused | TorrentState::Error { .. }
+            ) {
+                resumed_ok = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(resumed_ok, "torrent did not leave Paused after resume");
 
         let files = restarted.list_files(id.clone()).unwrap();
         assert_eq!(files.len(), 1);

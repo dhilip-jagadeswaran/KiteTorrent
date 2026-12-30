@@ -663,11 +663,12 @@ fun InspectorPane(
     onExport: (String) -> Unit,
     onLoadFiles: () -> Unit,
     onRemove: () -> Unit,
+    scrollable: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val p = KiteTheme.palette
     Surface(
-        modifier = modifier.fillMaxSize(),
+        modifier = if (scrollable) modifier.fillMaxSize() else modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = p.surface,
         border = BorderStroke(1.dp, p.outline.copy(alpha = 0.40f))
@@ -696,10 +697,11 @@ fun InspectorPane(
         val remaining = if (item.totalBytes > item.downloadedBytes) item.totalBytes - item.downloadedBytes else 0uL
 
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
+            modifier = (if (scrollable) {
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            } else {
+                Modifier.fillMaxWidth()
+            }).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (onToggleExpand != null || onClose != null) {
@@ -1347,7 +1349,7 @@ fun SettingsScreen(
             title = { Text("Open Source & Build", style = MaterialTheme.typography.titleMedium, color = p.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DialogMetricRow("KiteTorrent for Android", "v0.1.2")
+                    DialogMetricRow("KiteTorrent for Android", "v0.1.3")
                     Spacer(modifier = Modifier.height(4.dp))
                     Text("Apache License 2.0", style = MaterialTheme.typography.titleSmall, color = p.textPrimary)
                     Text(

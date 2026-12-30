@@ -826,7 +826,8 @@ fun KiteTorrentApp() {
                                                     onShare = handleShare,
                                                     onExport = { path -> handleExport(selectedItem.id, path) },
                                                     onLoadFiles = { sendLoadFiles(selectedItem.id) },
-                                                    onRemove = { pendingRemove = selectedItem }
+                                                    onRemove = { pendingRemove = selectedItem },
+                                                    scrollable = false
                                                 )
                                             }
                                         }
