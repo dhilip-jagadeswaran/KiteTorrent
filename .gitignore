@@ -1,0 +1,29 @@
+# Target
+target/
+core/target/
+*.so
+*.dylib
+*.dll
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/*/build/
+android/local.properties
+android/keystore.properties
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+*.swp
+
+# Local test downloads & release staging
+downloads/
+dist/
+*.torrent
