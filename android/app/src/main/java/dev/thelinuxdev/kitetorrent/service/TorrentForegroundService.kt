@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -40,6 +41,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import uniffi.kitetorrent_core.EngineConfig
 import uniffi.kitetorrent_core.KiteEngine
 import uniffi.kitetorrent_core.TorrentFile
@@ -68,6 +70,7 @@ class TorrentForegroundService : Service() {
     private var lastNotificationText: String? = null
     private var lastNotificationAtMs: Long = 0L
     private val pendingCommands = AtomicInteger(0)
+    private val latestStartId = AtomicInteger(0)
     private val autoSavedAttemptedIds = ConcurrentHashMap.newKeySet<String>()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -82,6 +85,7 @@ class TorrentForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId.set(startId)
         // Every startForegroundService() caller on Android 8-16 MUST enter foreground promptly
         // to avoid ForegroundServiceDidNotStartInTimeException.
         when (intent?.action) {
@@ -97,11 +101,13 @@ class TorrentForegroundService : Service() {
                 pendingCommands.incrementAndGet()
                 scope.launch {
                     try {
-                        runCatching {
-                            ensureEngineLocked().addMagnet(uri, null)
-                            syncSnapshotsOnce()
-                        }.onFailure { err ->
-                            _lastError.value = err.message ?: "Failed to add magnet link"
+                        engineMutex.withLock {
+                            runCatching {
+                                ensureEngineUnlocked().addMagnet(uri, null)
+                                syncSnapshotsOnce()
+                            }.onFailure { err ->
+                                _lastError.value = err.message ?: "Failed to add magnet link"
+                            }
                         }
                         startPolling()
                     } finally {
@@ -122,11 +128,13 @@ class TorrentForegroundService : Service() {
                 pendingCommands.incrementAndGet()
                 scope.launch {
                     try {
-                        runCatching {
-                            ensureEngineLocked().addTorrentBytes(bytes, null)
-                            syncSnapshotsOnce()
-                        }.onFailure { err ->
-                            _lastError.value = err.message ?: "Invalid .torrent file"
+                        engineMutex.withLock {
+                            runCatching {
+                                ensureEngineUnlocked().addTorrentBytes(bytes, null)
+                                syncSnapshotsOnce()
+                            }.onFailure { err ->
+                                _lastError.value = err.message ?: "Invalid .torrent file"
+                            }
                         }
                         startPolling()
                     } finally {
@@ -147,9 +155,12 @@ class TorrentForegroundService : Service() {
                 scope.launch {
                     try {
                         engineMutex.withLock {
-                            runCatching { engineRef.get()?.pause(id) }
-                                .onFailure { _lastError.value = it.message }
-                            syncSnapshotsOnce()
+                            val eng = engineRef.get()
+                            if (eng != null) {
+                                runCatching { eng.pause(id) }
+                                    .onFailure { _lastError.value = it.message }
+                                syncSnapshotsOnce()
+                            }
                         }
                     } finally {
                         pendingCommands.decrementAndGet()
@@ -181,11 +192,13 @@ class TorrentForegroundService : Service() {
                 pendingCommands.incrementAndGet()
                 scope.launch {
                     try {
-                        runCatching {
-                            ensureEngineLocked().resume(id)
-                            syncSnapshotsOnce()
-                        }.onFailure { err ->
-                            _lastError.value = err.message ?: "Failed to resume"
+                        engineMutex.withLock {
+                            runCatching {
+                                ensureEngineUnlocked().resume(id)
+                                syncSnapshotsOnce()
+                            }.onFailure { err ->
+                                _lastError.value = err.message ?: "Failed to resume"
+                            }
                         }
                         startPolling()
                     } finally {
@@ -210,8 +223,8 @@ class TorrentForegroundService : Service() {
                         }
                     } finally {
                         pendingCommands.decrementAndGet()
+                        stopIfIdle()
                     }
-                    shutdownLocked()
                 }
             }
 
@@ -232,16 +245,18 @@ class TorrentForegroundService : Service() {
                 pendingCommands.incrementAndGet()
                 scope.launch {
                     try {
-                        runCatching {
-                            val eng = ensureEngineLocked()
-                            eng.snapshots().forEach { snap ->
-                                if (snap.state is TorrentState.Paused || snap.state is TorrentState.Error) {
-                                    runCatching { eng.resume(snap.id) }
+                        engineMutex.withLock {
+                            runCatching {
+                                val eng = ensureEngineUnlocked()
+                                eng.snapshots().forEach { snap ->
+                                    if (snap.state is TorrentState.Paused || snap.state is TorrentState.Error) {
+                                        runCatching { eng.resume(snap.id) }
+                                    }
                                 }
+                                syncSnapshotsOnce()
+                            }.onFailure { err ->
+                                _lastError.value = err.message ?: "Failed to resume transfers"
                             }
-                            syncSnapshotsOnce()
-                        }.onFailure { err ->
-                            _lastError.value = err.message ?: "Failed to resume transfers"
                         }
                         startPolling()
                     } finally {
@@ -261,11 +276,13 @@ class TorrentForegroundService : Service() {
                 pendingCommands.incrementAndGet()
                 scope.launch {
                     try {
-                        runCatching {
-                            val files = ensureEngineLocked().listFiles(id)
-                            _fileLists.value = _fileLists.value + (id to files)
-                        }.onFailure { err ->
-                            _lastError.value = err.message ?: "Unable to read file list"
+                        engineMutex.withLock {
+                            runCatching {
+                                val files = ensureEngineUnlocked().listFiles(id)
+                                _fileLists.value = _fileLists.value + (id to files)
+                            }.onFailure { err ->
+                                _lastError.value = err.message ?: "Unable to read file list"
+                            }
                         }
                     } finally {
                         pendingCommands.decrementAndGet()
@@ -286,14 +303,16 @@ class TorrentForegroundService : Service() {
                 pendingCommands.incrementAndGet()
                 scope.launch {
                     try {
-                        runCatching {
-                            ensureEngineLocked().remove(id, deleteFiles)
-                            _fileLists.value = _fileLists.value - id
-                            autoSavedAttemptedIds.remove(id)
-                            FileExporter.forgetAutoSaved(applicationContext, id)
-                            syncSnapshotsOnce()
-                        }.onFailure { err ->
-                            _lastError.value = err.message ?: "Failed to remove"
+                        engineMutex.withLock {
+                            runCatching {
+                                ensureEngineUnlocked().remove(id, deleteFiles)
+                                _fileLists.value = _fileLists.value - id
+                                autoSavedAttemptedIds.remove(id)
+                                FileExporter.forgetAutoSaved(applicationContext, id)
+                                syncSnapshotsOnce()
+                            }.onFailure { err ->
+                                _lastError.value = err.message ?: "Failed to remove"
+                            }
                         }
                     } finally {
                         pendingCommands.decrementAndGet()
@@ -307,9 +326,11 @@ class TorrentForegroundService : Service() {
                 pendingCommands.incrementAndGet()
                 scope.launch {
                     try {
-                        runCatching {
-                            ensureEngineLocked()
-                            syncSnapshotsOnce()
+                        engineMutex.withLock {
+                            runCatching {
+                                ensureEngineUnlocked()
+                                syncSnapshotsOnce()
+                            }
                         }
                         startPolling()
                     } finally {
@@ -334,8 +355,8 @@ class TorrentForegroundService : Service() {
                         }
                     } finally {
                         pendingCommands.decrementAndGet()
+                        stopIfIdle()
                     }
-                    shutdownLocked()
                 }
             }
 
@@ -390,9 +411,10 @@ class TorrentForegroundService : Service() {
         super.onDestroy()
     }
 
-    private suspend fun ensureEngineLocked(): KiteEngine = engineMutex.withLock {
+    /** Must be called while holding `engineMutex`. */
+    private fun ensureEngineUnlocked(): KiteEngine {
         val settings = AppSettings.state.value
-        engineRef.get() ?: KiteEngine(
+        return engineRef.get() ?: KiteEngine(
             EngineConfig(
                 downloadDir = FileExporter.getDownloadDir(this).absolutePath,
                 stateDir = FileExporter.getStateDir(this).absolutePath,
@@ -558,11 +580,12 @@ class TorrentForegroundService : Service() {
         }
         batteryReceiver = receiver
         runCatching {
+            // ACTION_BATTERY_CHANGED is a protected system broadcast; RECEIVER_NOT_EXPORTED blocks delivery from system_server.
             ContextCompat.registerReceiver(
                 this,
                 receiver,
                 IntentFilter(Intent.ACTION_BATTERY_CHANGED),
-                ContextCompat.RECEIVER_NOT_EXPORTED
+                ContextCompat.RECEIVER_EXPORTED
             )
         }
     }
@@ -574,7 +597,9 @@ class TorrentForegroundService : Service() {
     }
 
     private suspend fun syncSnapshotsOnce(): List<TorrentSnapshot> {
-        val current = engineRef.get()?.snapshots().orEmpty()
+        // Never wipe cached UI snapshots when engine is momentarily stopped/restarting.
+        val eng = engineRef.get() ?: return _snapshots.value
+        val current = eng.snapshots()
         if (_snapshots.value != current) {
             _snapshots.value = current
         }
@@ -617,6 +642,7 @@ class TorrentForegroundService : Service() {
     private fun startPolling() {
         if (pollJob?.isActive == true) return
         pollJob = scope.launch {
+            var idleTicks = 0
             while (isActive) {
                 val current = engineMutex.withLock { syncSnapshotsOnce() }
                 val activeCount = current.count {
@@ -626,9 +652,14 @@ class TorrentForegroundService : Service() {
                         it.state is TorrentState.Seeding
                 }
 
-                if (current.isEmpty() || activeCount == 0) {
-                    shutdownLocked()
-                    return@launch
+                if ((current.isEmpty() || activeCount == 0) && pendingCommands.get() == 0) {
+                    idleTicks += 1
+                    // Keep engine warm for 5s so rapid Pause+Play doesn't thrash Tokio/Session restarts.
+                    if (idleTicks >= 5 && shutdownLocked(force = false)) {
+                        return@launch
+                    }
+                } else {
+                    idleTicks = 0
                 }
 
                 val totalDown = current.sumOf { it.downloadBps }
@@ -646,39 +677,52 @@ class TorrentForegroundService : Service() {
     }
 
     private fun stopIfIdle() {
-        scope.launch {
-            if (pendingCommands.get() > 0) return@launch
-            val activeCount = engineMutex.withLock {
-                val list = engineRef.get()?.snapshots() ?: _snapshots.value
-                list.count {
-                    it.state is TorrentState.Downloading ||
-                        it.state is TorrentState.Initializing ||
-                        it.state is TorrentState.FetchingMetadata ||
-                        it.state is TorrentState.Seeding
-                }
-            }
-            if (activeCount == 0 && pendingCommands.get() == 0) {
-                shutdownLocked()
+        if (engineRef.get() != null) {
+            // Let pollJob shut down cleanly after the 5s idle grace window so rapid Pause+Play stays instant.
+            startPolling()
+        } else {
+            scope.launch {
+                shutdownLocked(force = false)
             }
         }
     }
 
     private fun shutdownAsync() {
-        scope.launch { shutdownLocked() }
+        scope.launch { shutdownLocked(force = true) }
     }
 
-    private suspend fun shutdownLocked() {
-        pollJob?.cancel()
-        pollJob = null
-        lastNotificationText = null
-        lastNotificationAtMs = 0L
-        engineMutex.withLock {
+    private suspend fun shutdownLocked(force: Boolean): Boolean = withContext(NonCancellable) {
+        val didShutdown = engineMutex.withLock {
+            if (!force) {
+                if (pendingCommands.get() > 0) return@withLock false
+                val list = engineRef.get()?.snapshots() ?: _snapshots.value
+                val activeCount = list.count {
+                    it.state is TorrentState.Downloading ||
+                        it.state is TorrentState.Initializing ||
+                        it.state is TorrentState.FetchingMetadata ||
+                        it.state is TorrentState.Seeding
+                }
+                if (activeCount > 0) return@withLock false
+            }
+            lastNotificationText = null
+            lastNotificationAtMs = 0L
             engineRef.getAndSet(null)?.shutdown()
+            _isEngineRunning.value = false
+            releaseTransferLocks()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            val sid = latestStartId.get()
+            if (sid > 0 && !force) {
+                stopSelf(sid)
+            } else {
+                stopSelf()
+            }
+            true
         }
-        _isEngineRunning.value = false
-        releaseTransferLocks()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (didShutdown) {
+            pollJob?.cancel()
+            pollJob = null
+        }
+        didShutdown
     }
 
     private fun startForegroundCompat(notification: Notification) {

@@ -32,7 +32,7 @@ const DEFAULT_PUBLIC_TRACKERS: &[&str] = &[
     "udp://exodus.desync.com:6969/announce",
 ];
 
-const CLIENT_NAME_AND_VERSION: &str = "KiteTorrent 0.1.1";
+const CLIENT_NAME_AND_VERSION: &str = "KiteTorrent 0.1.2";
 const MIN_PEER_LIMIT: usize = 20;
 const MAX_PEER_LIMIT: usize = 500;
 const MAX_MAGNET_URI_LEN: usize = 16 * 1024;
@@ -362,8 +362,19 @@ impl KiteEngine {
             .get(parsed)
             .ok_or_else(|| KiteError::not_found(&id))?;
 
-        rt.block_on(session.pause(&handle))
-            .map_err(|e| KiteError::new(ErrorKind::NetworkError, format!("Pause failed: {e}")))
+        match rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), session.pause(&handle)).await
+            })
+            .map_err(|_| KiteError::new(ErrorKind::NetworkError, "Pause timed out"))?
+        {
+            Ok(()) => Ok(()),
+            Err(e) if e.to_string().to_lowercase().contains("already paused") => Ok(()),
+            Err(e) => Err(KiteError::new(
+                ErrorKind::NetworkError,
+                format!("Pause failed: {e}"),
+            )),
+        }
     }
 
     pub fn resume(&self, id: String) -> Result<(), KiteError> {
@@ -373,8 +384,19 @@ impl KiteEngine {
             .get(parsed)
             .ok_or_else(|| KiteError::not_found(&id))?;
 
-        rt.block_on(session.unpause(&handle))
-            .map_err(|e| KiteError::new(ErrorKind::NetworkError, format!("Resume failed: {e}")))
+        match rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), session.unpause(&handle)).await
+            })
+            .map_err(|_| KiteError::new(ErrorKind::NetworkError, "Resume timed out"))?
+        {
+            Ok(()) => Ok(()),
+            Err(e) if e.to_string().to_lowercase().contains("already live") => Ok(()),
+            Err(e) => Err(KiteError::new(
+                ErrorKind::NetworkError,
+                format!("Resume failed: {e}"),
+            )),
+        }
     }
 
     pub fn remove(&self, id: String, delete_files: bool) -> Result<(), KiteError> {
@@ -639,6 +661,75 @@ mod tests {
             pick_primary_file_index(&[4_096, 2_500_000_000, 50_000_000]),
             Some(1)
         );
+    }
+
+    fn minimal_valid_torrent_bytes() -> Vec<u8> {
+        // Valid bencoded single-file torrent ("hello.txt", 5 bytes, 1 SHA-1 piece hash).
+        let mut out = Vec::new();
+        out.extend_from_slice(
+            b"d4:infod6:lengthi5e4:name9:hello.txt12:piece lengthi16384e6:pieces20:",
+        );
+        out.extend_from_slice(&[0x11u8; 20]);
+        out.extend_from_slice(b"ee");
+        out
+    }
+
+    #[test]
+    fn repeated_pause_resume_and_restart_keeps_torrent_state() {
+        let base = temp_dir("pause_resume_journey");
+        let cfg = test_config(&base);
+        let engine = KiteEngine::new(cfg.clone()).unwrap();
+
+        let id = engine
+            .add_torrent_bytes(minimal_valid_torrent_bytes(), None)
+            .unwrap();
+        assert_eq!(engine.snapshots().len(), 1);
+
+        // Rapid repeated pause + resume must never drop the torrent or error out.
+        for _ in 0..10 {
+            engine.pause(id.clone()).unwrap();
+            let snaps_paused = engine.snapshots();
+            assert_eq!(snaps_paused.len(), 1);
+            assert!(!matches!(snaps_paused[0].state, TorrentState::Error { .. }));
+
+            engine.resume(id.clone()).unwrap();
+            let snaps_resumed = engine.snapshots();
+            assert_eq!(snaps_resumed.len(), 1);
+            assert!(!matches!(
+                snaps_resumed[0].state,
+                TorrentState::Error { .. }
+            ));
+        }
+
+        // Pause -> full shutdown -> fresh engine restart must preserve the torrent (Android FGS cycle).
+        engine.pause(id.clone()).unwrap();
+        engine.shutdown();
+
+        let restarted = KiteEngine::new(cfg).unwrap();
+        let persisted = restarted.snapshots();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].id, id);
+
+        // Immediate resume after cold restart (like ResumeAll after FGS shutdown) must succeed.
+        restarted.resume(id.clone()).unwrap();
+        let after_resume = restarted.snapshots();
+        assert_eq!(after_resume.len(), 1);
+        assert!(!matches!(
+            after_resume[0].state,
+            TorrentState::Paused | TorrentState::Error { .. }
+        ));
+
+        let files = restarted.list_files(id.clone()).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "hello.txt");
+        assert_eq!(files[0].size_bytes, 5);
+
+        // Remove cleans up state completely.
+        restarted.remove(id, true).unwrap();
+        assert!(restarted.snapshots().is_empty());
+
+        restarted.shutdown();
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

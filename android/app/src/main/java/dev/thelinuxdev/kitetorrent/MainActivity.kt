@@ -883,8 +883,10 @@ fun KiteTorrentApp() {
     pendingExternal?.let { incoming ->
         val label = when (incoming) {
             is PendingExternalDownload.Magnet ->
-                Uri.parse(incoming.uri).getQueryParameter("dn")?.takeIf { it.isNotBlank() }
-                    ?: incoming.uri.take(120)
+                runCatching {
+                    val query = incoming.uri.substringAfter('?', "")
+                    Uri.parse("https://local/?$query").getQueryParameter("dn")
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: incoming.uri.take(120)
             is PendingExternalDownload.TorrentUri ->
                 incoming.uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Selected .torrent file"
         }
