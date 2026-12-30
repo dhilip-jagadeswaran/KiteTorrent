@@ -19,7 +19,7 @@
 | Native Binary Hardening (ELF) | **PASS** | Full RELRO (`GNU_RELRO` + `BIND_NOW`), NX stack (`GNU_STACK RW`), 16 KB page alignment (`0x4000` on all 4 `LOAD` segments), stripped (`.symtab`/`.debug_*` absent), no `RPATH`/`RUNPATH`, only `libc`/`libdl`/`libm`. |
 | TLS / Transport | **PARTIAL (Protocol Limit)** | HTTPS tracker requests use pure-Rust `rustls` + `rustls-platform-verifier` (Android system CA store). Plain `http://` trackers and unencrypted BitTorrent peer handshakes (no MSE/PE in `librqbit 9.1.0`) remain inherent to BitTorrent v1 without protocol obfuscation. |
 | APK Signing Key | **WIRED (Keystore Needed)** | `build.gradle.kts` now reads `android/keystore.properties` (gitignored) or `RELEASE_*` env vars, with warning fallback to debug key for local testing only. Supply a private `.jks` before public release. |
-| Dependency CVE Scan | **CI WIRED** | Added `.github/workflows/ci.yml` running `cargo clippy -D warnings`, `cargo test`, and `rustsec/audit-check@v2`. |
+| Dependency CVE Scan | **TRIAGED (CI FIXED)** | `RUSTSEC-2026-0293` (`ringbuf 0.4.8` via `librqbit-utp 0.7.0`) requires a panicking `T::Drop` in `Consumer::skip`/`clear`. Verified **unreachable**: `librqbit-utp` instantiates `SharedRb<Heap<u8>>` (`u8` drop is trivial/infallible). Unmaintained warnings: `RUSTSEC-2026-0374` (`basic-toml`), `RUSTSEC-2026-0543` (`chrono` via `librqbit-dht`). `.github/workflows/ci.yml` runs `cargo audit --ignore RUSTSEC-2026-0293` directly without requiring `checks: write`. |
 
 ---
 

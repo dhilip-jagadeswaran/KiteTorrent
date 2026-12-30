@@ -59,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -78,6 +79,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import dev.thelinuxdev.kitetorrent.data.AppSettings
 import dev.thelinuxdev.kitetorrent.data.FileExporter
@@ -141,12 +145,15 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         if (intent?.data == null && TorrentForegroundService.snapshots.value.isEmpty()) {
-            TorrentForegroundService.sendAction(
-                this,
-                Intent(this, TorrentForegroundService::class.java).apply {
-                    action = TorrentForegroundService.ACTION_HYDRATE
-                }
-            )
+            val stateDir = FileExporter.getStateDir(this)
+            if (stateDir.listFiles()?.isNotEmpty() == true) {
+                TorrentForegroundService.sendAction(
+                    this,
+                    Intent(this, TorrentForegroundService::class.java).apply {
+                        action = TorrentForegroundService.ACTION_HYDRATE
+                    }
+                )
+            }
         }
 
         setContent {
@@ -188,22 +195,27 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         val data = intent?.data ?: return
+        // Clear data so configuration changes never re-prompt for the same external intent.
+        intent.data = null
         when (data.scheme?.lowercase()) {
             "magnet" -> {
-                TorrentForegroundService.sendAction(
-                    this,
-                    Intent(this, TorrentForegroundService::class.java).apply {
-                        action = TorrentForegroundService.ACTION_ADD_MAGNET
-                        putExtra(TorrentForegroundService.EXTRA_MAGNET_URI, data.toString())
-                    }
-                )
+                pendingExternalIntent.value = PendingExternalDownload.Magnet(data.toString())
             }
 
-            "content", "file" -> {
-                lifecycleScope.launch { importTorrentUri(this@MainActivity, data) }
+            "content" -> {
+                pendingExternalIntent.value = PendingExternalDownload.TorrentUri(data)
             }
         }
     }
+
+    companion object {
+        internal val pendingExternalIntent = kotlinx.coroutines.flow.MutableStateFlow<PendingExternalDownload?>(null)
+    }
+}
+
+internal sealed interface PendingExternalDownload {
+    data class Magnet(val uri: String) : PendingExternalDownload
+    data class TorrentUri(val uri: Uri) : PendingExternalDownload
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -219,6 +231,7 @@ fun KiteTorrentApp() {
     val fileLists by TorrentForegroundService.fileLists.collectAsState()
     val settings by AppSettings.state.collectAsState()
     val lastError by TorrentForegroundService.lastError.collectAsState()
+    val pendingExternal by MainActivity.pendingExternalIntent.collectAsState()
 
     var currentTab by remember { mutableStateOf(AppTab.DOWNLOADS) }
     var searchQuery by remember { mutableStateOf("") }
@@ -237,9 +250,20 @@ fun KiteTorrentApp() {
         }
     }
 
-    val batteryHealthy = remember(context) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var batteryHealthy by remember {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false)
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                batteryHealthy = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val downloadItems = remember(snapshots, searchQuery, sortOrder) {
@@ -257,7 +281,7 @@ fun KiteTorrentApp() {
     }
 
     val completedItems = remember(snapshots) {
-        snapshots.filter { it.state is TorrentState.Completed }
+        snapshots.filter { it.state is TorrentState.Completed || it.state is TorrentState.Seeding }
     }
 
     LaunchedEffect(downloadItems) {
@@ -564,12 +588,7 @@ fun KiteTorrentApp() {
                                     AppSettings.update(context) {
                                         it.copy(downloadLimitMbps = dl, uploadLimitMbps = ul)
                                     }
-                                    TorrentForegroundService.sendAction(
-                                        context,
-                                        Intent(context, TorrentForegroundService::class.java).apply {
-                                            action = TorrentForegroundService.ACTION_UPDATE_LIMITS
-                                        }
-                                    )
+                                    TorrentForegroundService.sendLimitsUpdateIfRunning(context)
                                     Toast.makeText(
                                         context,
                                         "Limits: ↓ ${AppSettings.formatLimit(dl)} · ↑ ${AppSettings.formatLimit(ul)}",
@@ -828,7 +847,12 @@ fun KiteTorrentApp() {
             onMagnetChange = { magnetInput = it },
             onPasteClipboard = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
+                val clipData = cm?.primaryClip
+                val clip = if (clipData != null && clipData.itemCount > 0) {
+                    clipData.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                } else {
+                    null
+                }
                 if (!clip.isNullOrEmpty()) magnetInput = clip
                 else Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
             },
@@ -853,6 +877,55 @@ fun KiteTorrentApp() {
                 showAddSheet = false
             },
             onDismiss = { showAddSheet = false }
+        )
+    }
+
+    pendingExternal?.let { incoming ->
+        val label = when (incoming) {
+            is PendingExternalDownload.Magnet ->
+                Uri.parse(incoming.uri).getQueryParameter("dn")?.takeIf { it.isNotBlank() }
+                    ?: incoming.uri.take(120)
+            is PendingExternalDownload.TorrentUri ->
+                incoming.uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Selected .torrent file"
+        }
+        AlertDialog(
+            containerColor = p.surface,
+            onDismissRequest = { MainActivity.pendingExternalIntent.value = null },
+            title = { Text("Start external download?", color = p.textPrimary) },
+            text = {
+                Text(
+                    label,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    color = p.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        MainActivity.pendingExternalIntent.value = null
+                        when (incoming) {
+                            is PendingExternalDownload.Magnet -> {
+                                TorrentForegroundService.sendAction(
+                                    context,
+                                    Intent(context, TorrentForegroundService::class.java).apply {
+                                        action = TorrentForegroundService.ACTION_ADD_MAGNET
+                                        putExtra(TorrentForegroundService.EXTRA_MAGNET_URI, incoming.uri)
+                                    }
+                                )
+                            }
+                            is PendingExternalDownload.TorrentUri -> {
+                                scope.launch { importTorrentUri(context, incoming.uri) }
+                            }
+                        }
+                    }
+                ) { Text("Download") }
+            },
+            dismissButton = {
+                TextButton(onClick = { MainActivity.pendingExternalIntent.value = null }) {
+                    Text("Cancel", color = p.textPrimary)
+                }
+            }
         )
     }
 
@@ -907,7 +980,7 @@ private fun TabIcon(tab: AppTab, color: Color) {
 }
 
 private fun cleanErrorCopy(raw: String): String {
-    val afterDetail = raw.substringAfter("detail=", raw)
+    val afterDetail = raw.substringAfter("detail=", raw).removeSuffix(")").trim()
     return when {
         afterDetail.contains("allow_overwrite", ignoreCase = true) ->
             "That file already exists. Resume it from Downloads instead."
@@ -924,6 +997,9 @@ private const val MAX_TORRENT_INTENT_BYTES = 512 * 1024
 private suspend fun importTorrentUri(context: Context, uri: Uri) {
     val result = withContext(Dispatchers.IO) {
         runCatching {
+            require(uri.scheme.equals("content", ignoreCase = true)) {
+                "Only content:// .torrent files are supported"
+            }
             val stream = context.contentResolver.openInputStream(uri)
                 ?: error("Unable to open file")
             stream.use { input ->

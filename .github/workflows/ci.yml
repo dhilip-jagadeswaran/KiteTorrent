@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   rust-core:
     name: Rust Lint, Test & Security Audit
@@ -25,8 +28,9 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Unit tests
         run: cargo test
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
       - name: Cargo security advisory audit
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          working-directory: core
+        # RUSTSEC-2026-0293 (ringbuf 0.4.8 via librqbit-utp 0.7.0) requires a panicking T::Drop.
+        # Verified unreachable: librqbit-utp uses SharedRb<Heap<u8>>, and u8 drop cannot panic.
+        run: cargo audit --ignore RUSTSEC-2026-0293

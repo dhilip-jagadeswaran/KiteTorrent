@@ -30,12 +30,13 @@ const DEFAULT_PUBLIC_TRACKERS: &[&str] = &[
     "udp://tracker.dler.org:6969/announce",
     "udp://open.demonii.com:1337/announce",
     "udp://exodus.desync.com:6969/announce",
-    "http://tracker.opentrackr.org:1337/announce",
 ];
 
 const CLIENT_NAME_AND_VERSION: &str = "KiteTorrent 0.1.0";
 const MIN_PEER_LIMIT: usize = 20;
 const MAX_PEER_LIMIT: usize = 500;
+const MAX_MAGNET_URI_LEN: usize = 16 * 1024;
+const MAX_TORRENT_BYTES: usize = 512 * 1024;
 
 pub use error::{ErrorKind, KiteError};
 
@@ -142,8 +143,8 @@ fn validate_proxy_url(raw: Option<String>) -> Result<Option<String>, KiteError> 
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let parsed = Url::parse(trimmed)
-        .map_err(|_| KiteError::invalid_input("Invalid proxy URL format"))?;
+    let parsed =
+        Url::parse(trimmed).map_err(|_| KiteError::invalid_input("Invalid proxy URL format"))?;
     if !parsed.scheme().eq_ignore_ascii_case("socks5") {
         return Err(KiteError::invalid_input(
             "Only socks5:// proxy URLs are supported",
@@ -171,7 +172,7 @@ impl KiteEngine {
     ) -> Result<String, KiteError> {
         let (rt, session) = self.handles()?;
         let add_opts = AddTorrentOptions {
-            overwrite: true,
+            overwrite: false,
             only_files: selected_files.map(|v| v.into_iter().map(|i| i as usize).collect()),
             ..Default::default()
         };
@@ -192,6 +193,14 @@ impl KiteEngine {
     }
 }
 
+fn pick_primary_file_index(sizes: &[u64]) -> Option<usize> {
+    sizes
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, len)| **len)
+        .map(|(idx, _)| idx)
+}
+
 #[uniffi::export]
 impl KiteEngine {
     #[uniffi::constructor]
@@ -205,12 +214,13 @@ impl KiteEngine {
             .map_err(|e| KiteError::storage(format!("Cannot create state dir: {e}")))?;
 
         let proxy_url = validate_proxy_url(config.proxy_url)?;
+        let use_proxy = proxy_url.is_some();
         let peer_limit = (config.peer_limit as usize).clamp(MIN_PEER_LIMIT, MAX_PEER_LIMIT);
         let enable_tcp = config.transport_mode != TransportMode::UtpOnly;
 
         let runtime = Arc::new(
             Builder::new_multi_thread()
-                .worker_threads(4)
+                .worker_threads(2)
                 .thread_name("kite-rt")
                 .enable_all()
                 .build()
@@ -219,27 +229,37 @@ impl KiteEngine {
                 })?,
         );
 
-        let trackers: HashSet<Url> = DEFAULT_PUBLIC_TRACKERS
-            .iter()
-            .filter_map(|u| Url::parse(u).ok())
-            .collect();
+        // When a SOCKS5 proxy is active, disable direct UDP/LAN/inbound transports to prevent IP leaks.
+        let trackers: HashSet<Url> = if use_proxy {
+            HashSet::new()
+        } else {
+            DEFAULT_PUBLIC_TRACKERS
+                .iter()
+                .filter_map(|u| Url::parse(u).ok())
+                .collect()
+        };
+        let enable_dht = config.enable_dht && !use_proxy;
 
         let opts = SessionOptions {
             fastresume: true,
             trackers,
             client_name_and_version: Some(CLIENT_NAME_AND_VERSION.to_string()),
-            disable_local_service_discovery: !config.enable_lsd,
+            disable_local_service_discovery: !config.enable_lsd || use_proxy,
             ipv4_only: config.ipv4_only,
             ratelimits: LimitsConfig {
                 download_bps: NonZeroU32::new(config.download_limit_bps),
                 upload_bps: NonZeroU32::new(config.upload_limit_bps),
             },
-            listen: Some(ListenerOptions {
-                mode: config.transport_mode.to_listener_mode(),
-                enable_upnp_port_forwarding: config.enable_upnp,
-                ipv4_only: config.ipv4_only,
-                ..Default::default()
-            }),
+            listen: if use_proxy {
+                None
+            } else {
+                Some(ListenerOptions {
+                    mode: config.transport_mode.to_listener_mode(),
+                    enable_upnp_port_forwarding: config.enable_upnp,
+                    ipv4_only: config.ipv4_only,
+                    ..Default::default()
+                })
+            },
             connect: Some(ConnectionOptions {
                 enable_tcp,
                 proxy_url,
@@ -251,7 +271,7 @@ impl KiteEngine {
                 }),
             }),
             peer_limit: Some(peer_limit),
-            dht: if config.enable_dht {
+            dht: if enable_dht {
                 Some(DhtSessionConfig {
                     persistence: Some(DhtPersistenceConfig {
                         config_filename: Some(state_dir.join("dht.json")),
@@ -276,7 +296,7 @@ impl KiteEngine {
 
         Ok(Arc::new(Self {
             inner: Mutex::new(Some(EngineInner { runtime, session })),
-            enable_dht: config.enable_dht,
+            enable_dht,
             stop_seeding_on_complete: config.stop_seeding_on_complete,
         }))
     }
@@ -284,8 +304,12 @@ impl KiteEngine {
     /// Live runtime update of global bandwidth caps (0 = unlimited). No restart required.
     pub fn set_rate_limits(&self, download_bps: u32, upload_bps: u32) -> Result<(), KiteError> {
         let (_, session) = self.handles()?;
-        session.ratelimits.set_download_bps(NonZeroU32::new(download_bps));
-        session.ratelimits.set_upload_bps(NonZeroU32::new(upload_bps));
+        session
+            .ratelimits
+            .set_download_bps(NonZeroU32::new(download_bps));
+        session
+            .ratelimits
+            .set_upload_bps(NonZeroU32::new(upload_bps));
         Ok(())
     }
 
@@ -295,13 +319,20 @@ impl KiteEngine {
         selected_files: Option<Vec<u32>>,
     ) -> Result<String, KiteError> {
         let trimmed = uri.trim();
+        if trimmed.len() > MAX_MAGNET_URI_LEN {
+            return Err(KiteError::invalid_input("Magnet URI exceeds 16 KB limit"));
+        }
         let is_magnet = trimmed
             .get(..8)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("magnet:?"));
         if !is_magnet {
             return Err(KiteError::invalid_input("URI must start with magnet:?"));
         }
-        self.add_torrent_inner(AddTorrent::from_url(trimmed), selected_files, "add_magnet failed")
+        self.add_torrent_inner(
+            AddTorrent::from_url(trimmed),
+            selected_files,
+            "add_magnet failed",
+        )
     }
 
     pub fn add_torrent_bytes(
@@ -312,13 +343,21 @@ impl KiteEngine {
         if data.is_empty() {
             return Err(KiteError::invalid_input("Empty .torrent payload"));
         }
-        self.add_torrent_inner(AddTorrent::from_bytes(data), selected_files, "Invalid .torrent file")
+        if data.len() > MAX_TORRENT_BYTES {
+            return Err(KiteError::invalid_input(
+                ".torrent payload exceeds 512 KB limit",
+            ));
+        }
+        self.add_torrent_inner(
+            AddTorrent::from_bytes(data),
+            selected_files,
+            "Invalid .torrent file",
+        )
     }
 
     pub fn pause(&self, id: String) -> Result<(), KiteError> {
         let (rt, session) = self.handles()?;
-        let parsed =
-            TorrentIdOrHash::parse(&id).map_err(|_| KiteError::not_found(&id))?;
+        let parsed = TorrentIdOrHash::parse(&id).map_err(|_| KiteError::not_found(&id))?;
         let handle = session
             .get(parsed)
             .ok_or_else(|| KiteError::not_found(&id))?;
@@ -329,8 +368,7 @@ impl KiteEngine {
 
     pub fn resume(&self, id: String) -> Result<(), KiteError> {
         let (rt, session) = self.handles()?;
-        let parsed =
-            TorrentIdOrHash::parse(&id).map_err(|_| KiteError::not_found(&id))?;
+        let parsed = TorrentIdOrHash::parse(&id).map_err(|_| KiteError::not_found(&id))?;
         let handle = session
             .get(parsed)
             .ok_or_else(|| KiteError::not_found(&id))?;
@@ -341,8 +379,7 @@ impl KiteEngine {
 
     pub fn remove(&self, id: String, delete_files: bool) -> Result<(), KiteError> {
         let (rt, session) = self.handles()?;
-        let parsed =
-            TorrentIdOrHash::parse(&id).map_err(|_| KiteError::not_found(&id))?;
+        let parsed = TorrentIdOrHash::parse(&id).map_err(|_| KiteError::not_found(&id))?;
 
         rt.block_on(session.delete(parsed, delete_files))
             .map_err(|e| KiteError::new(ErrorKind::NetworkError, format!("Remove failed: {e}")))
@@ -350,8 +387,7 @@ impl KiteEngine {
 
     pub fn list_files(&self, id: String) -> Result<Vec<TorrentFile>, KiteError> {
         let (_, session) = self.handles()?;
-        let parsed =
-            TorrentIdOrHash::parse(&id).map_err(|_| KiteError::not_found(&id))?;
+        let parsed = TorrentIdOrHash::parse(&id).map_err(|_| KiteError::not_found(&id))?;
         let handle = session
             .get(parsed)
             .ok_or_else(|| KiteError::not_found(&id))?;
@@ -366,9 +402,7 @@ impl KiteEngine {
                         index: idx as u32,
                         path: f.relative_filename.to_string_lossy().into_owned(),
                         size_bytes: f.len,
-                        selected: only_files
-                            .as_ref()
-                            .is_none_or(|sel| sel.contains(&idx)),
+                        selected: only_files.as_ref().is_none_or(|sel| sel.contains(&idx)),
                     })
                     .collect()
             })
@@ -452,10 +486,13 @@ impl KiteEngine {
                     let base = handle.output_folder().to_path_buf();
                     handle
                         .with_metadata(|meta| {
-                            meta.file_infos.first().map(|f| {
-                                base.join(&f.relative_filename)
-                                    .to_string_lossy()
-                                    .into_owned()
+                            let sizes: Vec<u64> = meta.file_infos.iter().map(|f| f.len).collect();
+                            pick_primary_file_index(&sizes).and_then(|idx| {
+                                meta.file_infos.get(idx).map(|f| {
+                                    base.join(&f.relative_filename)
+                                        .to_string_lossy()
+                                        .into_owned()
+                                })
                             })
                         })
                         .ok()
@@ -548,10 +585,37 @@ mod tests {
         let base = temp_dir("validation");
         let engine = KiteEngine::new(test_config(&base)).unwrap();
 
-        assert!(engine.add_magnet("https://example.com".into(), None).is_err());
+        assert!(engine
+            .add_magnet("https://example.com".into(), None)
+            .is_err());
+        assert!(engine
+            .add_magnet(
+                format!("magnet:?xt=urn:btih:{}", "a".repeat(MAX_MAGNET_URI_LEN)),
+                None
+            )
+            .is_err());
         assert!(engine.add_torrent_bytes(Vec::new(), None).is_err());
+        assert!(engine
+            .add_torrent_bytes(vec![0u8; MAX_TORRENT_BYTES + 1], None)
+            .is_err());
         assert!(engine.set_rate_limits(2_000_000, 500_000).is_ok());
         assert!(engine.set_rate_limits(0, 0).is_ok());
+        engine.shutdown();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn proxy_mode_disables_dht_and_defaults_have_no_plaintext_http_trackers() {
+        assert!(DEFAULT_PUBLIC_TRACKERS
+            .iter()
+            .all(|t| !t.starts_with("http://")));
+
+        let base = temp_dir("proxy_leak");
+        let mut cfg = test_config(&base);
+        cfg.enable_dht = true;
+        cfg.proxy_url = Some("socks5://127.0.0.1:9050".into());
+        let engine = KiteEngine::new(cfg).unwrap();
+        assert!(!engine.enable_dht);
         engine.shutdown();
         let _ = std::fs::remove_dir_all(base);
     }
@@ -564,6 +628,17 @@ mod tests {
         assert!(validate_proxy_url(Some("file:///etc/passwd".into())).is_err());
         assert!(validate_proxy_url(Some("socks5://".into())).is_err());
         assert!(validate_proxy_url(Some("socks5://127.0.0.1:9050".into())).is_ok());
+    }
+
+    #[test]
+    fn picks_largest_file_as_primary() {
+        assert_eq!(pick_primary_file_index(&[]), None);
+        assert_eq!(pick_primary_file_index(&[1024]), Some(0));
+        // README.nfo (4 KB), main.mkv (2.5 GB), sample.mkv (50 MB)
+        assert_eq!(
+            pick_primary_file_index(&[4_096, 2_500_000_000, 50_000_000]),
+            Some(1)
+        );
     }
 
     #[test]

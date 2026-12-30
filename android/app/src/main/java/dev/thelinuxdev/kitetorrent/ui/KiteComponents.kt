@@ -1110,7 +1110,7 @@ fun SettingsScreen(
                     isError = proxyError != null,
                     supportingText = {
                         Text(
-                            proxyError ?: "Applies on next engine start. Only socks5:// is allowed.",
+                            proxyError ?: "Applies on next engine start. Only socks5:// is allowed; disables DHT, LSD, UPnP & inbound ports to prevent IP leaks.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     },

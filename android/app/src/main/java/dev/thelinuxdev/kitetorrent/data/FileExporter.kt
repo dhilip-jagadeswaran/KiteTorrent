@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
@@ -27,11 +26,36 @@ data class ExportState(
 
 object FileExporter {
 
+    private const val PREFS_AUTO_SAVE = "kitetorrent_exports"
+    private const val KEY_EXPORTED_IDS = "exported_torrent_ids"
+
     private val exportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeExports = ConcurrentHashMap.newKeySet<String>()
 
     private val _exports = MutableStateFlow<Map<String, ExportState>>(emptyMap())
     val exports: StateFlow<Map<String, ExportState>> = _exports.asStateFlow()
+
+    fun hasAutoSaved(context: Context, torrentId: String): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_AUTO_SAVE, Context.MODE_PRIVATE)
+        return prefs.getStringSet(KEY_EXPORTED_IDS, emptySet())?.contains(torrentId) == true
+    }
+
+    fun markAutoSaved(context: Context, torrentId: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_AUTO_SAVE, Context.MODE_PRIVATE)
+        val next = (prefs.getStringSet(KEY_EXPORTED_IDS, emptySet()) ?: emptySet()).toMutableSet()
+        if (next.add(torrentId)) {
+            prefs.edit().putStringSet(KEY_EXPORTED_IDS, next).apply()
+        }
+    }
+
+    fun forgetAutoSaved(context: Context, torrentId: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_AUTO_SAVE, Context.MODE_PRIVATE)
+        val current = prefs.getStringSet(KEY_EXPORTED_IDS, emptySet()) ?: return
+        if (torrentId in current) {
+            val next = current.toMutableSet().apply { remove(torrentId) }
+            prefs.edit().putStringSet(KEY_EXPORTED_IDS, next).apply()
+        }
+    }
 
     /**
      * Zero-permission app-specific storage path where Rust gets full POSIX random-access I/O.
@@ -101,6 +125,7 @@ object FileExporter {
             }
             activeExports.remove(torrentId)
             if (result.isSuccess) {
+                markAutoSaved(appContext, torrentId)
                 updateExport(
                     torrentId,
                     ExportState(active = false, progress = 1f, statusText = "Saved to Downloads/KiteTorrent")
@@ -140,60 +165,24 @@ object FileExporter {
         val mime = guessMimeType(safeName)
         val buffer = ByteArray(1024 * 1024) // 1 MB buffer for fast multi-GB flash copies
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(
-                    MediaStore.Downloads.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_DOWNLOADS}/KiteTorrent"
-                )
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("MediaStore insert returned null")
-
-            try {
-                var copied = 0L
-                var lastPct = -1
-                resolver.openOutputStream(uri)?.use { out ->
-                    sourceFile.inputStream().use { input ->
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            out.write(buffer, 0, read)
-                            copied += read
-                            val pctInt = ((copied * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                            if (pctInt != lastPct) {
-                                lastPct = pctInt
-                                onProgress(copied.toFloat() / totalBytes.toFloat())
-                            }
-                        }
-                    }
-                    out.flush()
-                } ?: error("Cannot open output stream for $uri")
-
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                onProgress(1f)
-                uri
-            } catch (t: Throwable) {
-                runCatching { resolver.delete(uri, null, null) }
-                throw t
-            }
-        } else {
-            val targetDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "KiteTorrent"
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+            put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(
+                MediaStore.Downloads.RELATIVE_PATH,
+                "${Environment.DIRECTORY_DOWNLOADS}/KiteTorrent"
             )
-            targetDir.mkdirs()
-            val target = File(targetDir, safeName)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("MediaStore insert returned null")
+
+        try {
             var copied = 0L
             var lastPct = -1
-            sourceFile.inputStream().use { input ->
-                target.outputStream().use { out ->
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { input ->
                     while (true) {
                         val read = input.read(buffer)
                         if (read <= 0) break
@@ -205,11 +194,21 @@ object FileExporter {
                             onProgress(copied.toFloat() / totalBytes.toFloat())
                         }
                     }
-                    out.flush()
                 }
+                out.flush()
+            } ?: error("Cannot open output stream for $uri")
+
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            val updatedRows = resolver.update(uri, values, null, null)
+            if (updatedRows <= 0) {
+                error("MediaStore failed to finalize file")
             }
             onProgress(1f)
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", sourceFile)
+            uri
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
         }
     }
 

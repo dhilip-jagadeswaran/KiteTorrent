@@ -52,13 +52,21 @@ mod tests {
 
     #[test]
     fn translates_eacces_code_13() {
-        let hint = build_diagnostic_hint("Error", 0, 0, true, 12, Some("Permission denied, code 13"));
+        let hint =
+            build_diagnostic_hint("Error", 0, 0, true, 12, Some("Permission denied, code 13"));
         assert!(hint.unwrap().contains("safe app storage"));
     }
 
     #[test]
     fn translates_enospc() {
-        let hint = build_diagnostic_hint("Error", 0, 0, true, 12, Some("No space left on device (os error 28)"));
+        let hint = build_diagnostic_hint(
+            "Error",
+            0,
+            0,
+            true,
+            12,
+            Some("No space left on device (os error 28)"),
+        );
         assert!(hint.unwrap().contains("Storage is full"));
     }
 

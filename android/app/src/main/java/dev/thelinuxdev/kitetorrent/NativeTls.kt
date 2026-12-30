@@ -10,11 +10,12 @@ object NativeTls {
         System.loadLibrary("kitetorrent_core")
     }
 
-    private external fun nativeInit(context: Context)
+    private external fun nativeInit(context: Context): Boolean
 
+    @Synchronized
     fun ensureInitialized(context: Context) {
-        if (initialized.compareAndSet(false, true)) {
-            nativeInit(context.applicationContext)
+        if (!initialized.get() && nativeInit(context.applicationContext)) {
+            initialized.set(true)
         }
     }
 }

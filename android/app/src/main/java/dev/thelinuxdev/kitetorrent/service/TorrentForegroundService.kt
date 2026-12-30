@@ -19,11 +19,14 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import dev.thelinuxdev.kitetorrent.MainActivity
 import dev.thelinuxdev.kitetorrent.NativeTls
 import dev.thelinuxdev.kitetorrent.data.AppSettings
 import dev.thelinuxdev.kitetorrent.data.FileExporter
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,7 +58,7 @@ class TorrentForegroundService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val engineMutex = Mutex()
-    private var engine: KiteEngine? = null
+    private val engineRef = AtomicReference<KiteEngine?>(null)
     private var pollJob: Job? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -64,7 +67,8 @@ class TorrentForegroundService : Service() {
     private var batteryReceiver: BroadcastReceiver? = null
     private var lastNotificationText: String? = null
     private var lastNotificationAtMs: Long = 0L
-    private val autoSavedIds = ConcurrentHashMap.newKeySet<String>()
+    private val pendingCommands = AtomicInteger(0)
+    private val autoSavedAttemptedIds = ConcurrentHashMap.newKeySet<String>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -78,23 +82,31 @@ class TorrentForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every startForegroundService() caller on Android 8-16 MUST enter foreground promptly
+        // to avoid ForegroundServiceDidNotStartInTimeException.
         when (intent?.action) {
             ACTION_ADD_MAGNET -> {
                 val uri = intent.getStringExtra(EXTRA_MAGNET_URI)?.trim()
                 if (uri.isNullOrEmpty()) {
                     _lastError.value = "Empty magnet link"
+                    startForegroundCompat(buildNotification("Ready"))
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
                 startForegroundCompat(buildNotification("Starting KiteTorrent…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    runCatching {
-                        ensureEngineLocked().addMagnet(uri, null)
-                        syncSnapshotsOnce()
-                    }.onFailure { err ->
-                        _lastError.value = err.message ?: "Failed to add magnet link"
+                    try {
+                        runCatching {
+                            ensureEngineLocked().addMagnet(uri, null)
+                            syncSnapshotsOnce()
+                        }.onFailure { err ->
+                            _lastError.value = err.message ?: "Failed to add magnet link"
+                        }
+                        startPolling()
+                    } finally {
+                        pendingCommands.decrementAndGet()
                     }
-                    startPolling()
                 }
             }
 
@@ -102,77 +114,102 @@ class TorrentForegroundService : Service() {
                 val bytes = intent.getByteArrayExtra(EXTRA_TORRENT_BYTES)
                 if (bytes == null || bytes.isEmpty()) {
                     _lastError.value = "Empty .torrent file"
+                    startForegroundCompat(buildNotification("Ready"))
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
                 startForegroundCompat(buildNotification("Opening .torrent…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    runCatching {
-                        ensureEngineLocked().addTorrentBytes(bytes, null)
-                        syncSnapshotsOnce()
-                    }.onFailure { err ->
-                        _lastError.value = err.message ?: "Invalid .torrent file"
+                    try {
+                        runCatching {
+                            ensureEngineLocked().addTorrentBytes(bytes, null)
+                            syncSnapshotsOnce()
+                        }.onFailure { err ->
+                            _lastError.value = err.message ?: "Invalid .torrent file"
+                        }
+                        startPolling()
+                    } finally {
+                        pendingCommands.decrementAndGet()
                     }
-                    startPolling()
                 }
             }
 
             ACTION_PAUSE -> {
                 val id = intent.getStringExtra(EXTRA_TORRENT_ID)
                 if (id.isNullOrBlank()) {
+                    startForegroundCompat(buildNotification("Ready"))
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
                 startForegroundCompat(buildNotification("Pausing transfer…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    engineMutex.withLock {
-                        runCatching { engine?.pause(id) }
-                            .onFailure { _lastError.value = it.message }
-                        syncSnapshotsOnce()
+                    try {
+                        engineMutex.withLock {
+                            runCatching { engineRef.get()?.pause(id) }
+                                .onFailure { _lastError.value = it.message }
+                            syncSnapshotsOnce()
+                        }
+                    } finally {
+                        pendingCommands.decrementAndGet()
+                        stopIfIdle()
                     }
-                    stopIfIdle()
                 }
             }
 
             ACTION_RESUME -> {
                 val id = intent.getStringExtra(EXTRA_TORRENT_ID)
                 if (id.isNullOrBlank()) {
+                    startForegroundCompat(buildNotification("Ready"))
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
                 if (isBlockedByWifiOnly()) {
                     _lastError.value = "Wi-Fi only is enabled. Connect to Wi-Fi or turn it off in Settings."
+                    startForegroundCompat(buildNotification("Waiting for Wi-Fi…"))
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
                 if (isBlockedByLowBattery()) {
                     _lastError.value = "Paused because battery is at or below 15%. Plug in or turn off in Settings."
+                    startForegroundCompat(buildNotification("Waiting for battery…"))
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
                 startForegroundCompat(buildNotification("Resuming transfer…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    runCatching {
-                        ensureEngineLocked().resume(id)
-                        syncSnapshotsOnce()
-                    }.onFailure { err ->
-                        _lastError.value = err.message ?: "Failed to resume"
+                    try {
+                        runCatching {
+                            ensureEngineLocked().resume(id)
+                            syncSnapshotsOnce()
+                        }.onFailure { err ->
+                            _lastError.value = err.message ?: "Failed to resume"
+                        }
+                        startPolling()
+                    } finally {
+                        pendingCommands.decrementAndGet()
                     }
-                    startPolling()
                 }
             }
 
             ACTION_PAUSE_ALL -> {
                 startForegroundCompat(buildNotification("Pausing all transfers…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    engineMutex.withLock {
-                        val eng = engine
-                        if (eng != null) {
-                            eng.snapshots().forEach { snap ->
-                                runCatching { eng.pause(snap.id) }
+                    try {
+                        engineMutex.withLock {
+                            val eng = engineRef.get()
+                            if (eng != null) {
+                                eng.snapshots().forEach { snap ->
+                                    runCatching { eng.pause(snap.id) }
+                                }
+                                syncSnapshotsOnce()
                             }
-                            syncSnapshotsOnce()
                         }
+                    } finally {
+                        pendingCommands.decrementAndGet()
                     }
                     shutdownLocked()
                 }
@@ -181,92 +218,122 @@ class TorrentForegroundService : Service() {
             ACTION_RESUME_ALL -> {
                 if (isBlockedByWifiOnly()) {
                     _lastError.value = "Wi-Fi only is enabled. Connect to Wi-Fi or turn it off in Settings."
+                    startForegroundCompat(buildNotification("Waiting for Wi-Fi…"))
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
                 if (isBlockedByLowBattery()) {
                     _lastError.value = "Paused because battery is at or below 15%. Plug in or turn off in Settings."
+                    startForegroundCompat(buildNotification("Waiting for battery…"))
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
                 startForegroundCompat(buildNotification("Resuming transfers…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    runCatching {
-                        val eng = ensureEngineLocked()
-                        eng.snapshots().forEach { snap ->
-                            if (snap.state is TorrentState.Paused || snap.state is TorrentState.Error) {
-                                runCatching { eng.resume(snap.id) }
+                    try {
+                        runCatching {
+                            val eng = ensureEngineLocked()
+                            eng.snapshots().forEach { snap ->
+                                if (snap.state is TorrentState.Paused || snap.state is TorrentState.Error) {
+                                    runCatching { eng.resume(snap.id) }
+                                }
                             }
+                            syncSnapshotsOnce()
+                        }.onFailure { err ->
+                            _lastError.value = err.message ?: "Failed to resume transfers"
                         }
-                        syncSnapshotsOnce()
-                    }.onFailure { err ->
-                        _lastError.value = err.message ?: "Failed to resume transfers"
+                        startPolling()
+                    } finally {
+                        pendingCommands.decrementAndGet()
                     }
-                    startPolling()
                 }
             }
 
             ACTION_LIST_FILES -> {
                 val id = intent.getStringExtra(EXTRA_TORRENT_ID)
                 if (id.isNullOrBlank()) {
+                    startForegroundCompat(buildNotification("Ready"))
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
                 startForegroundCompat(buildNotification("Reading torrent files…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    runCatching {
-                        val files = ensureEngineLocked().listFiles(id)
-                        _fileLists.value = _fileLists.value + (id to files)
-                    }.onFailure { err ->
-                        _lastError.value = err.message ?: "Unable to read file list"
+                    try {
+                        runCatching {
+                            val files = ensureEngineLocked().listFiles(id)
+                            _fileLists.value = _fileLists.value + (id to files)
+                        }.onFailure { err ->
+                            _lastError.value = err.message ?: "Unable to read file list"
+                        }
+                    } finally {
+                        pendingCommands.decrementAndGet()
+                        stopIfIdle()
                     }
-                    stopIfIdle()
                 }
             }
 
             ACTION_REMOVE -> {
                 val id = intent.getStringExtra(EXTRA_TORRENT_ID)
                 if (id.isNullOrBlank()) {
+                    startForegroundCompat(buildNotification("Ready"))
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
                 val deleteFiles = intent.getBooleanExtra(EXTRA_DELETE_FILES, false)
                 startForegroundCompat(buildNotification("Removing transfer…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    runCatching {
-                        ensureEngineLocked().remove(id, deleteFiles)
-                        _fileLists.value = _fileLists.value - id
-                        autoSavedIds.remove(id)
-                        syncSnapshotsOnce()
-                    }.onFailure { err ->
-                        _lastError.value = err.message ?: "Failed to remove"
+                    try {
+                        runCatching {
+                            ensureEngineLocked().remove(id, deleteFiles)
+                            _fileLists.value = _fileLists.value - id
+                            autoSavedAttemptedIds.remove(id)
+                            FileExporter.forgetAutoSaved(applicationContext, id)
+                            syncSnapshotsOnce()
+                        }.onFailure { err ->
+                            _lastError.value = err.message ?: "Failed to remove"
+                        }
+                    } finally {
+                        pendingCommands.decrementAndGet()
+                        stopIfIdle()
                     }
-                    stopIfIdle()
                 }
             }
 
             ACTION_HYDRATE -> {
                 startForegroundCompat(buildNotification("Loading saved transfers…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    runCatching {
-                        ensureEngineLocked()
-                        syncSnapshotsOnce()
+                    try {
+                        runCatching {
+                            ensureEngineLocked()
+                            syncSnapshotsOnce()
+                        }
+                        startPolling()
+                    } finally {
+                        pendingCommands.decrementAndGet()
                     }
-                    startPolling()
                 }
             }
 
             ACTION_STOP_ALL -> {
                 startForegroundCompat(buildNotification("Stopping engine…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    engineMutex.withLock {
-                        val eng = engine
-                        if (eng != null) {
-                            eng.snapshots().forEach { snap ->
-                                runCatching { eng.pause(snap.id) }
+                    try {
+                        engineMutex.withLock {
+                            val eng = engineRef.get()
+                            if (eng != null) {
+                                eng.snapshots().forEach { snap ->
+                                    runCatching { eng.pause(snap.id) }
+                                }
+                                syncSnapshotsOnce()
                             }
-                            syncSnapshotsOnce()
                         }
+                    } finally {
+                        pendingCommands.decrementAndGet()
                     }
                     shutdownLocked()
                 }
@@ -274,19 +341,28 @@ class TorrentForegroundService : Service() {
 
             ACTION_UPDATE_LIMITS -> {
                 val settings = AppSettings.state.value
+                startForegroundCompat(buildNotification("Updating speed limits…"))
+                pendingCommands.incrementAndGet()
                 scope.launch {
-                    engineMutex.withLock {
-                        engine?.let { eng ->
-                            runCatching {
-                                eng.setRateLimits(settings.downloadLimitBps, settings.uploadLimitBps)
-                            }.onFailure { _lastError.value = it.message }
+                    try {
+                        engineMutex.withLock {
+                            engineRef.get()?.let { eng ->
+                                runCatching {
+                                    eng.setRateLimits(settings.downloadLimitBps, settings.uploadLimitBps)
+                                }.onFailure { _lastError.value = it.message }
+                            }
                         }
+                    } finally {
+                        pendingCommands.decrementAndGet()
+                        stopIfIdle()
                     }
-                    stopIfIdle()
                 }
             }
 
-            else -> stopIfIdle()
+            else -> {
+                startForegroundCompat(buildNotification("Ready"))
+                stopIfIdle()
+            }
         }
 
         return START_NOT_STICKY
@@ -306,10 +382,9 @@ class TorrentForegroundService : Service() {
         unregisterBatteryReceiver()
         pollJob?.cancel()
         releaseTransferLocks()
-        val leftover = engine
-        engine = null
+        val leftover = engineRef.getAndSet(null)
         if (leftover != null) {
-            Thread { leftover.shutdown() }.start()
+            Thread({ leftover.shutdown() }, "kite-shutdown").start()
         }
         scope.cancel()
         super.onDestroy()
@@ -317,7 +392,7 @@ class TorrentForegroundService : Service() {
 
     private suspend fun ensureEngineLocked(): KiteEngine = engineMutex.withLock {
         val settings = AppSettings.state.value
-        engine ?: KiteEngine(
+        engineRef.get() ?: KiteEngine(
             EngineConfig(
                 downloadDir = FileExporter.getDownloadDir(this).absolutePath,
                 stateDir = FileExporter.getStateDir(this).absolutePath,
@@ -333,7 +408,8 @@ class TorrentForegroundService : Service() {
                 proxyUrl = settings.proxyUrl.trim().ifEmpty { null }
             )
         ).also {
-            engine = it
+            engineRef.set(it)
+            _isEngineRunning.value = true
             acquireTransferLocks()
         }
     }
@@ -373,6 +449,31 @@ class TorrentForegroundService : Service() {
         wakeLock = null
     }
 
+    private fun pauseAllForPolicy(reason: String) {
+        scope.launch {
+            var pausedAny = false
+            engineMutex.withLock {
+                val eng = engineRef.get() ?: return@withLock
+                eng.snapshots().forEach { snap ->
+                    if (snap.state is TorrentState.Downloading ||
+                        snap.state is TorrentState.Initializing ||
+                        snap.state is TorrentState.FetchingMetadata
+                    ) {
+                        runCatching { eng.pause(snap.id) }
+                        pausedAny = true
+                    }
+                }
+                if (pausedAny) {
+                    syncSnapshotsOnce()
+                    _lastError.value = reason
+                }
+            }
+            if (pausedAny) {
+                stopIfIdle()
+            }
+        }
+    }
+
     private fun registerNetworkCallback() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         connectivityManager = cm
@@ -381,22 +482,13 @@ class TorrentForegroundService : Service() {
                 if (AppSettings.state.value.wifiOnly &&
                     !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                 ) {
-                    scope.launch {
-                        engineMutex.withLock {
-                            val eng = engine ?: return@withLock
-                            eng.snapshots().forEach { snap ->
-                                if (snap.state is TorrentState.Downloading ||
-                                    snap.state is TorrentState.Initializing ||
-                                    snap.state is TorrentState.FetchingMetadata
-                                ) {
-                                    runCatching { eng.pause(snap.id) }
-                                }
-                            }
-                            syncSnapshotsOnce()
-                        }
-                        _lastError.value = "Paused automatically: Wi-Fi only is enabled."
-                        shutdownLocked()
-                    }
+                    pauseAllForPolicy("Paused automatically: Wi-Fi only is enabled.")
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (AppSettings.state.value.wifiOnly && isBlockedByWifiOnly()) {
+                    pauseAllForPolicy("Paused automatically: Wi-Fi connection lost.")
                 }
             }
         }
@@ -443,7 +535,7 @@ class TorrentForegroundService : Service() {
                 if (AppSettings.state.value.pauseOnLowBattery && isBatteryLow(intent)) {
                     scope.launch {
                         engineMutex.withLock {
-                            val eng = engine ?: return@withLock
+                            val eng = engineRef.get() ?: return@withLock
                             var pausedAny = false
                             eng.snapshots().forEach { snap ->
                                 if (snap.state is TorrentState.Downloading ||
@@ -465,7 +557,14 @@ class TorrentForegroundService : Service() {
             }
         }
         batteryReceiver = receiver
-        runCatching { registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
     }
 
     private fun unregisterBatteryReceiver() {
@@ -475,7 +574,7 @@ class TorrentForegroundService : Service() {
     }
 
     private suspend fun syncSnapshotsOnce(): List<TorrentSnapshot> {
-        val current = engine?.snapshots().orEmpty()
+        val current = engineRef.get()?.snapshots().orEmpty()
         if (_snapshots.value != current) {
             _snapshots.value = current
         }
@@ -495,7 +594,7 @@ class TorrentForegroundService : Service() {
             }
             if (activeDownloads.size > maxActive) {
                 activeDownloads.drop(maxActive).forEach { excess ->
-                    runCatching { engine?.pause(excess.id) }
+                    runCatching { engineRef.get()?.pause(excess.id) }
                 }
             }
         }
@@ -504,7 +603,10 @@ class TorrentForegroundService : Service() {
             current.forEach { snap ->
                 val done = snap.state is TorrentState.Completed || snap.state is TorrentState.Seeding
                 val path = snap.primaryFilePath
-                if (done && path != null && autoSavedIds.add(snap.id)) {
+                if (done && path != null &&
+                    !FileExporter.hasAutoSaved(applicationContext, snap.id) &&
+                    autoSavedAttemptedIds.add(snap.id)
+                ) {
                     FileExporter.startExport(applicationContext, snap.id, path) {}
                 }
             }
@@ -545,13 +647,17 @@ class TorrentForegroundService : Service() {
 
     private fun stopIfIdle() {
         scope.launch {
-            val activeCount = _snapshots.value.count {
-                it.state is TorrentState.Downloading ||
-                    it.state is TorrentState.Initializing ||
-                    it.state is TorrentState.FetchingMetadata ||
-                    it.state is TorrentState.Seeding
+            if (pendingCommands.get() > 0) return@launch
+            val activeCount = engineMutex.withLock {
+                val list = engineRef.get()?.snapshots() ?: _snapshots.value
+                list.count {
+                    it.state is TorrentState.Downloading ||
+                        it.state is TorrentState.Initializing ||
+                        it.state is TorrentState.FetchingMetadata ||
+                        it.state is TorrentState.Seeding
+                }
             }
-            if (activeCount == 0) {
+            if (activeCount == 0 && pendingCommands.get() == 0) {
                 shutdownLocked()
             }
         }
@@ -564,10 +670,12 @@ class TorrentForegroundService : Service() {
     private suspend fun shutdownLocked() {
         pollJob?.cancel()
         pollJob = null
+        lastNotificationText = null
+        lastNotificationAtMs = 0L
         engineMutex.withLock {
-            engine?.shutdown()
-            engine = null
+            engineRef.getAndSet(null)?.shutdown()
         }
+        _isEngineRunning.value = false
         releaseTransferLocks()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -665,8 +773,25 @@ class TorrentForegroundService : Service() {
         private val _lastError = MutableStateFlow<String?>(null)
         val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+        private val _isEngineRunning = MutableStateFlow(false)
+
         fun clearError() {
             _lastError.value = null
+        }
+
+        /**
+         * Avoids starting a Foreground Service just to update rate limits while idle.
+         * When running, sends ACTION_UPDATE_LIMITS (which enters foreground safely).
+         */
+        fun sendLimitsUpdateIfRunning(context: Context) {
+            if (_isEngineRunning.value) {
+                sendAction(
+                    context,
+                    Intent(context, TorrentForegroundService::class.java).apply {
+                        action = ACTION_UPDATE_LIMITS
+                    }
+                )
+            }
         }
 
         fun sendAction(context: Context, intent: Intent) {

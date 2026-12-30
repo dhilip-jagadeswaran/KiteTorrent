@@ -35,7 +35,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.thelinuxdev.kitetorrent"
-        minSdk = 26
+        minSdk = 29
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
@@ -61,11 +61,13 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                logger.warn("KiteTorrent: no release keystore configured; signing release APK with debug key for local testing only.")
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasReleaseKeystore -> signingConfigs.getByName("release")
+                project.findProperty("allowDebugReleaseSigning") == "true" -> {
+                    logger.warn("KiteTorrent: signing release with debug key (allowDebugReleaseSigning=true).")
+                    signingConfigs.getByName("debug")
+                }
+                else -> null
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
