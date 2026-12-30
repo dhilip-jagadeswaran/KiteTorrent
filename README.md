@@ -1,20 +1,107 @@
-# KiteTorrent
+<div align="center">
 
-> A tiny, ad-free, open-source Android torrent client powered by **Rust (`librqbit 9.1.0` + `rustls` + `UniFFI 0.33.0`)** and **Kotlin / Jetpack Compose**.
+# 🪁 KiteTorrent
 
-KiteTorrent solves real mobile torrent failures without bloat, ads, or dangerous storage permissions:
+**A 10 MB, ad-free, open-source Android torrent client built in pure Rust + Jetpack Compose.**
 
-1. **Zero `Permission denied, code 13` (`EACCES`) crashes** — downloads run with full POSIX random-access speed in app-specific storage (`getExternalFilesDir()`), with clean `1 MB`-buffered `MediaStore` export to `Downloads/KiteTorrent/`. No `MANAGE_EXTERNAL_STORAGE` required.
-2. **Zero idle battery drain** — the Rust `Tokio` runtime, Wi-Fi/Wake locks, and Foreground Service shut down completely when nothing is actively downloading. Optional **Wi-Fi only** and **low-battery (15%)** auto-pause included.
-3. **Max-throttle defaults & plain-English diagnostics** — unlimited speed caps by default with live runtime rate-limit sliders, `250` peers/torrent, `max_request_window: 256`, `TCP + µTP`, DHT + persistence, PeX (`ut_pex`), LSD, UPnP, optional IPv4-only & `socks5://` proxy, and human-readable peer/DHT/storage hints.
+*Half the RAM. 3× faster cold start. Zero `code 13` storage crashes. Zero idle battery drain.*
+
+[![CI](https://github.com/dhilip-jagadeswaran/KiteTorrent/actions/workflows/ci.yml/badge.svg)](https://github.com/dhilip-jagadeswaran/KiteTorrent/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dhilip-jagadeswaran/KiteTorrent?color=2563eb)](https://github.com/dhilip-jagadeswaran/KiteTorrent/releases/latest)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Core-Pure_Rust-orange?logo=rust)](core/)
+[![Android](https://img.shields.io/badge/Android-10--16_(16KB_Aligned)-3DDC84?logo=android&logoColor=white)](android/)
+
+**[⬇️ Download Latest APK](https://github.com/dhilip-jagadeswaran/KiteTorrent/releases/latest)** · **[📊 Benchmarks](#benchmarks-physical-hardware)** · **[🔒 Security Audit](docs/SECURITY-AUDIT.md)** · **[🏗️ Architecture](docs/ARCHITECTURE.md)**
+
+</div>
+
+---
+
+## Why KiteTorrent?
+
+Most Android torrent apps are either **ad-packed closed-source binaries** or **20+ MB legacy C++ (`libtorrent` + Boost + OpenSSL + JNI) wrappers** that break on Android 13–16 Scoped Storage and keep foreground services running in the background.
+
+KiteTorrent replaces the entire stack with a **pure-Rust engine (`librqbit` + `tokio` + `rustls`)** bridged via **`UniFFI`** to a modern **Material 3 Jetpack Compose** UI:
+
+| Pain Point on Android | How KiteTorrent Solves It |
+|---|---|
+| **`Permission denied, code 13` (`EACCES`)** | Downloads with direct POSIX random-access I/O inside `getExternalFilesDir()` and exports finished files via `1 MB`-buffered `MediaStore` to `Downloads/KiteTorrent/`. **Zero `MANAGE_EXTERNAL_STORAGE`.** |
+| **Ghost background battery drain** | After a 5s idle grace window, the Rust `Tokio` runtime, `WifiLock`, `WakeLock`, and Foreground Service shut down to **`0` services and `0` locks**. |
+| **Android 15/16 `dataSync` 6-hour ANR** | Implements `Service.onTimeout()` off the main thread to flush state cleanly and pause before Android kills the process. |
+| **C++ parser CVEs & JNI bloat** | Pure-Rust BitTorrent wire/bencode parsing + `rustls` (zero OpenSSL), 16 KB page-size aligned for Android 15+. |
+| **Drive-by links & proxy leaks** | External `magnet:` / `.torrent` intents require explicit confirmation; enabling `socks5://` disables DHT, LSD, UPnP, inbound ports, and UDP trackers. |
+| **Silent `0 B/s · 0 peers`** | Live plain-English diagnostics for DHT bootstrap, tracker state, disk full, Wi-Fi-only, and low-battery auto-pause. |
+
+---
+
+## Benchmarks (Physical Hardware)
+
+Measured on a **Samsung Galaxy Tab A9+ (`SM_X216B`, `arm64-v8a`, Android 16)** downloading the official **`ubuntu-24.04.3-desktop-amd64.iso` (`6.35 GB`)** against **LibreTorrent `4.2.1`** (full raw commands in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)):
+
+| Metric | LibreTorrent `4.2.1` (`arm64-v8a`) | **KiteTorrent (`arm64-v8a`)** | Difference |
+| --- | --- | --- | --- |
+| **Release APK size** | `22.0 MB` | **`10.4 MB`** *(v0.1.3)* / `8.0 MB` *(v0.1.0)* | **~2.1×–2.75× smaller** |
+| **Cold start (`am start -W`)** | `1,340 ms` | **`458 ms`** | **2.93× faster** |
+| **Active RAM (`TOTAL PSS`)** | `153.9 MB` | **`85.6 MB`** | **1.80× less RAM** |
+| **Idle Foreground Services** | `1` (`TorrentService`) | **`0`** | **Zero background drain** |
+| **Idle Wake Locks** | `0` | **`0`** | Verified via `dumpsys power` |
+| **Idle UI RAM (`TOTAL PSS`)** | **`39.8 MB`** *(XML Views)* | `64.7 MB` *(Jetpack Compose)* | Compose baseline overhead |
+| **Early download ramp**\* | `675 KB/s` (`11/200` peers @ 20s) | **`21.5 MB/s`** (`87` peers @ 8s) | Single-run snapshot |
+| **`6.35 GB` Ubuntu ISO** | Stopped after snapshot | **100% (~6 min)** | Verified on disk |
+| **`MANAGE_EXTERNAL_STORAGE`** | Required outside `Downloads/` | **None** | Zero storage permissions |
+
+> \* *Honesty note:* The `21.5 MB/s` vs `675 KB/s` ramp is a single-run snapshot (swarm/peer warmup varies across runs). Peak sustained speed on clean Wi-Fi is network/protocol-bound; KiteTorrent's structural advantage is **half the active RAM, half the APK size, 3× faster launch, zero `EACCES`, and zero idle battery drain**.
+
+### Reproducing the Measurements
+
+```bash
+adb shell am start -W -n dev.thelinuxdev.kitetorrent/.MainActivity
+adb shell dumpsys meminfo dev.thelinuxdev.kitetorrent
+adb shell dumpsys activity services dev.thelinuxdev.kitetorrent
+adb shell dumpsys power | awk '/^Wake Locks: size=/,/^Suspend Blockers:/'
+```
+
+---
+
+## Architecture at a Glance
+
+```text
+┌──────────────────────────────────────────────────────────┐
+│  Kotlin + Jetpack Compose (Phone & Tablet adaptive UI)   │
+│  • Downloads · Live Inspector · Library · Settings       │
+└───────────────────────────┬──────────────────────────────┘
+                            │ Explicit Intents + StateFlow (1 Hz)
+┌───────────────────────────▼──────────────────────────────┐
+│  TorrentForegroundService (dataSync + onTimeout())       │
+│  • 5s idle grace -> 0 services / 0 locks when idle       │
+│  • Wi-Fi only & <=15% low-battery auto-pause             │
+└───────────────────────────┬──────────────────────────────┘
+                            │ UniFFI 0.33.0 (coarse snapshots)
+┌───────────────────────────▼──────────────────────────────┐
+│  Pure-Rust Core (core/ -> libkitetorrent_core.so)        │
+│  • librqbit 9.1.0 + Tokio (2 workers) + rustls           │
+│  • Direct POSIX I/O -> 1 MB MediaStore export            │
+└──────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Security & Privacy Hardening
+
+- **Zero ads, zero analytics, zero telemetry.**
+- **ELF binary hardening:** Full RELRO (`GNU_RELRO` + `BIND_NOW`), NX stack, stripped symbols, **16 KB page-size alignment** (`0x4000`) on every `.so` for Android 15/16.
+- **Intent & storage safety:** External `magnet:` / `content://` intents require user confirmation; `file://` BROWSABLE intents blocked; canonical path-containment + filename sanitization in `FileExporter.kt`; `allowBackup="false"` and `data_extraction_rules.xml` exclude all domains.
+- **SOCKS5 proxy isolation:** When a `socks5://` proxy is set, DHT, LSD, UPnP, inbound listeners, and default UDP trackers are disabled to prevent IP leaks.
+- **Automated CI:** GitHub Actions runs `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `cargo audit`.
 
 ---
 
 ## Engine Notes (Honest Scope)
 
-Powered by **`librqbit 9.1.0`** with pure-Rust TLS (`rustls` + `rustls-platform-verifier`, zero OpenSSL):
-- **Supported:** TCP + µTP, DHT (persistent), PeX (`ut_pex`), LSD, UPnP, fastresume, live runtime download/upload rate limits, selective file download, IPv4-only mode, `socks5://` proxy.
-- **Not in `librqbit 9.1.0`:** MSE/PE peer protocol obfuscation, NAT-PMP/PCP, WebSeeds (BEP 19).
+Powered by **`librqbit 9.1.0`** + **`rustls`** + **`rustls-platform-verifier`**:
+- **Supported:** `TCP + µTP`, DHT (persistent), PeX (`ut_pex`), LSD, UPnP, fastresume, live runtime download/upload rate limits, selective file download, IPv4-only mode, `socks5://` proxy.
+- **Not yet in `librqbit 9.1.0`:** MSE/PE peer protocol obfuscation, NAT-PMP/PCP, WebSeeds (BEP 19).
 
 ---
 
@@ -22,34 +109,45 @@ Powered by **`librqbit 9.1.0`** with pure-Rust TLS (`rustls` + `rustls-platform-
 
 ```text
 KiteTorrent/
-├── .github/workflows/ci.yml    # Clippy, unit tests, and rustsec cargo audit
-├── docs/
-│   ├── PAIN-POINTS.md          # Failure modes & verified engineering fixes
-│   ├── ARCHITECTURE.md         # System architecture, lifecycle, UniFFI contract
-│   ├── BENCHMARKS.md           # Measured Ubuntu ISO benchmarks vs LibreTorrent
-│   └── SECURITY-AUDIT.md       # Source, Manifest, ELF & APK audit report
+├── .github/workflows/ci.yml    # Clippy (-D warnings), unit tests, cargo audit
 ├── core/                       # Pure Rust engine (librqbit + tokio + rustls + uniffi)
-├── android/                    # Native Kotlin + Jetpack Compose shell
-└── scripts/
-    └── build-android-core.sh   # cargo-ndk (16 KB aligned) + uniffi-bindgen helper
+├── android/                    # Native Kotlin + Jetpack Compose app (minSdk 29, targetSdk 35)
+├── scripts/
+│   └── build-android-core.sh   # cargo-ndk (16 KB aligned) + uniffi-bindgen generator
+└── docs/
+    ├── BENCHMARKS.md           # Measured Ubuntu ISO benchmarks vs LibreTorrent
+    ├── SECURITY-AUDIT.md       # Static, Manifest, ELF & APK security audit
+    ├── ARCHITECTURE.md         # Lifecycle, threading, and UniFFI contract
+    └── PAIN-POINTS.md          # Android torrent failure modes & fixes
 ```
+
+---
 
 ## Building from Source
 
-Prerequisites:
-- Rust Android targets: `rustup target add aarch64-linux-android x86_64-linux-android`
+**Prerequisites:**
+- Rust + Android targets: `rustup target add aarch64-linux-android x86_64-linux-android`
 - `cargo-ndk`: `cargo install cargo-ndk`
-- Android NDK `r27+` (for modern Rust and 16 KB page-size alignment on Android 15+)
-- JDK 17 or 21
+- Android NDK `r27+` (for 16 KB page-size alignment) & JDK 17/21
 
 ```bash
-cd core && cargo clippy --all-targets -- -D warnings && cargo test
+# 1. Lint & test Rust core
+cd core && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+
+# 2. Cross-compile 16 KB-aligned Android .so libs & regenerate UniFFI bindings
 cd .. && ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/27.2.12479018" ./scripts/build-android-core.sh
+
+# 3. Build Android APK / Play Store AAB
+cd android
+gradle :app:assembleDebug
+gradle :app:bundleRelease   # requires android/keystore.properties or RELEASE_* env vars
 ```
 
-### Release Signing (Before Public Distribution)
+### Release Signing
 
-Copy `android/keystore.properties.example` to `android/keystore.properties` (gitignored) or pass `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` via CI secrets. When unset, release builds fall back to the local debug key with a warning for on-device testing only.
+Copy `android/keystore.properties.example` to `android/keystore.properties` (gitignored) or supply `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` via environment variables. Release builds stay unsigned unless a real keystore is configured (or `-PallowDebugReleaseSigning=true` is explicitly passed for local testing).
+
+---
 
 ## Legal Notice
 
