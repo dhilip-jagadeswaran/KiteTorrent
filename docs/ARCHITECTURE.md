@@ -157,7 +157,10 @@ flowchart TD
 ```
 
 - **External intents:** `magnet:` and `.torrent` links from outside the app require explicit user confirmation before any peer connection starts.
-- **Peer encryption (MSE/PE):** Outgoing connections try encryption first and fall back to plaintext; incoming connections accept both. *(Obfuscates traffic and allows encryption-only peers; does not hide your IP address or protect against active attackers.)*
+- **Peer encryption (MSE/PE):** One setting under Advanced engine, following libtorrent's approach. See the [security audit](SECURITY-AUDIT.md#peer-encryption-since-v015) for details. *(Obfuscates traffic and allows encryption-only peers; does not hide your IP address or protect against active attackers.)*
+  - **Auto (default):** Outgoing connections start in plaintext and reconnect with encryption if the peer refuses. Peers that stay silent are not retried, and magnet lookups try fresh peers before any retry. Peers that needed encryption, and peers that refused both ways, are remembered until the engine stops. Incoming connections accept both, and when the peer allows it only the handshake is encrypted.
+  - **Require:** Only fully encrypted (RC4) connections are made or accepted.
+  - **Off:** Only plaintext connections are made or accepted.
 
 ---
 

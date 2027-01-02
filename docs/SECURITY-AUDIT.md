@@ -27,9 +27,9 @@ A second review of `v0.1.3` found the issues below. Each is fixed in `v0.1.4`.
 
 ## Peer encryption (since `v0.1.5`)
 
-The vendored `librqbit` supports MSE/PE. The behavior follows libtorrent's defaults and is chosen with one setting:
+The vendored `librqbit` supports MSE/PE. `v0.1.5` always tried encryption first. Since `v0.1.6` the behavior follows libtorrent's defaults and is chosen with one setting:
 
-- **Auto (default):** Outgoing connections start in plaintext and reconnect with encryption if the peer refuses. Peers that needed encryption are remembered until the engine stops. Incoming connections accept both, and when the peer allows it only the handshake is encrypted, to save CPU.
+- **Auto (default):** Outgoing connections start in plaintext and reconnect with encryption if the peer refuses. Peers that stay silent are not retried, and magnet lookups try fresh peers before any retry. Peers that needed encryption, and peers that refused both ways, are remembered until the engine stops. Incoming connections accept both, and when the peer allows it only the handshake is encrypted, to save CPU.
 - **Require:** Only fully encrypted (RC4) connections are made or accepted.
 - **Off:** Only plaintext connections are made or accepted.
 
@@ -59,7 +59,7 @@ The vendored `librqbit` supports MSE/PE. The behavior follows libtorrent's defau
 | Input Validation | **PASS** | `magnet:?` case-insensitive check, `512 KB` `.torrent` Binder guard, `socks5://` strict scheme/host check in Rust + Kotlin, peer limit clamped `20..=500`. |
 | Secrets & Logging | **PASS** | Zero hardcoded API keys, tokens, credentials, private keys, or `Log.*` / `printStackTrace()` leaks. |
 | Native Binary Hardening (ELF) | **PASS** | Full RELRO (`GNU_RELRO` + `BIND_NOW`), NX stack (`GNU_STACK RW`), 16 KB page alignment (`0x4000` on all 4 `LOAD` segments), stripped (`.symtab`/`.debug_*` absent), no `RPATH`/`RUNPATH`, only `libc`/`libdl`/`libm`. |
-| TLS / Transport | **PARTIAL (Protocol Limit)** | HTTPS tracker requests use pure-Rust `rustls` + `rustls-platform-verifier` (Android system CA store). Plain `http://` trackers and unencrypted BitTorrent peer handshakes (no MSE/PE in `librqbit 9.1.0`) remain inherent to BitTorrent v1 without protocol obfuscation. |
+| TLS / Transport | **PARTIAL (Protocol Limit)** | HTTPS tracker requests use pure-Rust `rustls` + `rustls-platform-verifier` (Android system CA store). Plain `http://` trackers and unencrypted BitTorrent peer handshakes (no MSE/PE in `librqbit 9.1.0`) remain inherent to BitTorrent v1 without protocol obfuscation. *Update:* MSE/PE was added in `v0.1.5`, with Auto, Require and Off modes since `v0.1.6`. It only obfuscates traffic, so the status is unchanged. See [Peer encryption](#peer-encryption-since-v015). |
 | APK Signing Key | **WIRED (Keystore Needed)** | `build.gradle.kts` now reads `android/keystore.properties` (gitignored) or `RELEASE_*` env vars, with an opt-in debug key for local testing only. Supply a private `.jks` before public release. |
 | Dependency CVE Scan | **TRIAGED (CI FIXED)** | `RUSTSEC-2026-0293` (`ringbuf 0.4.8` via `librqbit-utp 0.7.0`) requires a panicking `T::Drop` in `Consumer::skip`/`clear`. Verified **unreachable**: `librqbit-utp` instantiates `SharedRb<Heap<u8>>` (`u8` drop is trivial/infallible). Unmaintained warnings: `RUSTSEC-2026-0374` (`basic-toml`), `RUSTSEC-2026-0543` (`chrono` via `librqbit-dht`). `.github/workflows/ci.yml` runs `cargo audit --ignore RUSTSEC-2026-0293` directly without requiring `checks: write`. |
 
@@ -103,4 +103,4 @@ The vendored `librqbit` supports MSE/PE. The behavior follows libtorrent's defau
 1. Generate and configure a private release `.jks` signing keystore outside the repo (or CI secrets).
 2. Run `cargo audit` in CI to check Rust crate advisories (`librqbit`, `rustls`, `ring`, `tokio`, `uniffi`).
 3. Upgrade AGP / Gradle wrapper to a version officially tested with `compileSdk = 35` to remove the build warning.
-4. Keep public documentation honest: `librqbit 9.1.0` does not support MSE/PE peer obfuscation or NAT-PMP/PCP; `android:usesCleartextTraffic="false"` protects Android/Java networking, while BitTorrent HTTP trackers are handled inside Rust (`reqwest`).
+4. Keep public documentation honest: `librqbit 9.1.0` does not support MSE/PE peer obfuscation or NAT-PMP/PCP (*update:* KiteTorrent's patched `librqbit` has supported MSE/PE since `v0.1.5`); `android:usesCleartextTraffic="false"` protects Android/Java networking, while BitTorrent HTTP trackers are handled inside Rust (`reqwest`).
