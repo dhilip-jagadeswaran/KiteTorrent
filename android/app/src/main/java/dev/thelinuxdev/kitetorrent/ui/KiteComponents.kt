@@ -212,11 +212,31 @@ fun PillProgressBar(
         val r = CornerRadius(size.height / 2f, size.height / 2f)
         drawRoundRect(color = trackColor, cornerRadius = r)
         if (animated > 0f) {
+            val fillW = size.width * animated
+            val isDark = trackColor.red < 0.25f && trackColor.green < 0.25f
+            val fillBrush = Brush.horizontalGradient(
+                colors = if (isDark) {
+                    listOf(color.copy(alpha = 0.78f), color)
+                } else {
+                    listOf(color, color.copy(alpha = 0.88f))
+                },
+                startX = 0f,
+                endX = fillW.coerceAtLeast(1f)
+            )
             drawRoundRect(
-                color = color,
-                size = Size(size.width * animated, size.height),
+                brush = fillBrush,
+                size = Size(fillW, size.height),
                 cornerRadius = r
             )
+            // Subtle glossy top specular streak (pure Canvas, zero blur cost)
+            if (fillW > size.height) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = if (isDark) 0.22f else 0.30f),
+                    topLeft = Offset(size.height * 0.25f, size.height * 0.16f),
+                    size = Size(fillW - size.height * 0.5f, size.height * 0.24f),
+                    cornerRadius = CornerRadius(size.height * 0.12f, size.height * 0.12f)
+                )
+            }
         }
     }
 }
@@ -258,25 +278,42 @@ fun ThroughputSparkline(
     }
 }
 
-/** Exact Stitch Downloads transfer card. */
+/** Battery-friendly obsidian frosted-glass surface styling matching the app icon. */
 @Composable
 internal fun glassFill(palette: KitePalette = KiteTheme.palette): Color =
-    palette.surface.copy(alpha = if (palette.isDark) 0.72f else 0.78f)
+    palette.surface.copy(alpha = if (palette.isDark) 0.68f else 0.82f)
 
 @Composable
 internal fun glassBorder(
     selected: Boolean = false,
     palette: KitePalette = KiteTheme.palette
 ): BorderStroke = if (selected) {
-    BorderStroke(1.5.dp, palette.primary)
+    BorderStroke(
+        1.5.dp,
+        Brush.linearGradient(
+            colors = if (palette.isDark) {
+                listOf(palette.primary, Color(0xFFA78BFA).copy(alpha = 0.72f))
+            } else {
+                listOf(palette.primary, palette.primary.copy(alpha = 0.75f))
+            }
+        )
+    )
 } else {
     BorderStroke(
         width = 1.dp,
         brush = Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (palette.isDark) 0.18f else 0.85f),
-                palette.outline.copy(alpha = if (palette.isDark) 0.24f else 0.30f)
-            )
+            colors = if (palette.isDark) {
+                listOf(
+                    Color.White.copy(alpha = 0.22f),
+                    palette.primary.copy(alpha = 0.18f),
+                    palette.outline.copy(alpha = 0.22f)
+                )
+            } else {
+                listOf(
+                    Color.White.copy(alpha = 0.92f),
+                    palette.outline.copy(alpha = 0.34f)
+                )
+            }
         )
     )
 }
@@ -285,10 +322,18 @@ internal fun glassBorder(
 internal fun Modifier.glassSheen(palette: KitePalette = KiteTheme.palette): Modifier =
     background(
         Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (palette.isDark) 0.06f else 0.32f),
-                Color.Transparent
-            )
+            colors = if (palette.isDark) {
+                listOf(
+                    Color.White.copy(alpha = 0.085f),
+                    palette.primary.copy(alpha = 0.025f),
+                    Color.Transparent
+                )
+            } else {
+                listOf(
+                    Color.White.copy(alpha = 0.42f),
+                    Color.Transparent
+                )
+            }
         )
     )
 

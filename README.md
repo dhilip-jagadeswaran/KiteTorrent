@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🪁 KiteTorrent
+<img src="docs/assets/kitetorrent-banner.png" alt="KiteTorrent — 10 MB Ad-free Open-Source Android Torrent Client" width="100%" />
 
 **A 10 MB, ad-free, open-source Android torrent client built in pure Rust + Jetpack Compose.**
 
