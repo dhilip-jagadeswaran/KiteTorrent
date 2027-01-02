@@ -6,26 +6,30 @@
 
 *Half the RAM. 3× faster cold start. Zero `code 13` storage crashes. Zero idle battery drain.*
 
-[![CI](https://github.com/dhilip-jagadeswaran/KiteTorrent/actions/workflows/ci.yml/badge.svg)](https://github.com/dhilip-jagadeswaran/KiteTorrent/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/dhilip-jagadeswaran/KiteTorrent?color=2563eb)](https://github.com/dhilip-jagadeswaran/KiteTorrent/releases/latest)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/Core-Pure_Rust-orange?logo=rust)](core/)
-[![Android](https://img.shields.io/badge/Android-10--16_(16KB_Aligned)-3DDC84?logo=android&logoColor=white)](android/)
+<br/>
 
-**[⬇️ Download Latest APK](https://github.com/dhilip-jagadeswaran/KiteTorrent/releases/latest)** · **[📊 Benchmarks](#benchmarks-physical-hardware)** · **[🔒 Security Audit](docs/SECURITY-AUDIT.md)** · **[🏗️ Architecture](docs/ARCHITECTURE.md)**
+[![CI](https://github.com/dhilip-jagadeswaran/KiteTorrent/actions/workflows/ci.yml/badge.svg)](https://github.com/dhilip-jagadeswaran/KiteTorrent/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dhilip-jagadeswaran/KiteTorrent?color=38bdf8&labelColor=0b0f17)](https://github.com/dhilip-jagadeswaran/KiteTorrent/releases/latest)
+[![License](https://img.shields.io/badge/License-Apache_2.0-a78bfa?labelColor=0b0f17)](LICENSE)
+[![Rust](https://img.shields.io/badge/Core-Pure_Rust-f97316?logo=rust&labelColor=0b0f17)](core/)
+[![Android](https://img.shields.io/badge/Android-10--16_(16KB_Aligned)-34d399?logo=android&logoColor=white&labelColor=0b0f17)](android/)
+
+**[⬇️ Download Latest APK](https://github.com/dhilip-jagadeswaran/KiteTorrent/releases/latest)** · **[⚡ How It Works](#how-it-works)** · **[📊 Benchmarks](#benchmarks-physical-hardware)** · **[🏗️ Architecture](#architecture--flows)** · **[🔒 Security Audit](docs/SECURITY-AUDIT.md)**
 
 </div>
 
 ---
 
-## Why KiteTorrent?
+## How It Works
+
+<img src="docs/assets/kitetorrent-flow.png" alt="KiteTorrent End-to-End Transfer Pipeline — Validate and Confirm, Pure-Rust Engine, Direct POSIX IO, MediaStore Export, Clean Shutdown" width="100%" />
 
 Most Android torrent apps are either **ad-packed closed-source binaries** or **20+ MB legacy C++ (`libtorrent` + Boost + OpenSSL + JNI) wrappers** that break on Android 13–16 Scoped Storage and keep foreground services running in the background.
 
-KiteTorrent replaces the entire stack with a **pure-Rust engine (`librqbit` + `tokio` + `rustls`)** bridged via **`UniFFI`** to a modern **Material 3 Jetpack Compose** UI:
+KiteTorrent replaces the entire stack with a **pure-Rust engine (`librqbit 9.1.0` + `tokio` + `rustls`)** bridged via **`UniFFI 0.33.0`** to a modern **Material 3 Jetpack Compose** UI:
 
 | Pain Point on Android | How KiteTorrent Solves It |
-|---|---|
+| --- | --- |
 | **`Permission denied, code 13` (`EACCES`)** | Downloads with direct POSIX random-access I/O inside `getExternalFilesDir()` and exports finished files via `1 MB`-buffered `MediaStore` to `Downloads/KiteTorrent/`. **Zero `MANAGE_EXTERNAL_STORAGE`.** |
 | **Ghost background battery drain** | After a 5s idle grace window, the Rust `Tokio` runtime, `WifiLock`, `WakeLock`, and Foreground Service shut down to **`0` services and `0` locks**. |
 | **Android 15/16 `dataSync` 6-hour ANR** | `Service.onTimeout()` stops the service at once, shuts the engine down in the background, and posts a notification to resume. |
@@ -36,6 +40,8 @@ KiteTorrent replaces the entire stack with a **pure-Rust engine (`librqbit` + `t
 ---
 
 ## Benchmarks (Physical Hardware)
+
+<img src="docs/assets/kitetorrent-benchmarks.png" alt="KiteTorrent vs LibreTorrent 4.2.1 physical hardware benchmarks on Samsung Galaxy Tab A9+ Android 16" width="100%" />
 
 Measured on a **Samsung Galaxy Tab A9+ (`SM_X216B`, `arm64-v8a`, Android 16)** downloading the official **`ubuntu-24.04.3-desktop-amd64.iso` (`6.35 GB`)** against **LibreTorrent `4.2.1`** (full raw commands in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)):
 
@@ -66,25 +72,92 @@ adb shell dumpsys power | awk '/^Wake Locks: size=/,/^Suspend Blockers:/'
 
 ---
 
-## Architecture at a Glance
+## Architecture & Flows
 
-```text
-┌──────────────────────────────────────────────────────────┐
-│  Kotlin + Jetpack Compose (Phone & Tablet adaptive UI)   │
-│  • Downloads · Live Inspector · Library · Settings       │
-└───────────────────────────┬──────────────────────────────┘
-                            │ Direct calls + StateFlow (1 Hz)
-┌───────────────────────────▼──────────────────────────────┐
-│  Transfers + TorrentForegroundService (dataSync)         │
-│  • 5s idle grace -> 0 services / 0 locks when idle       │
-│  • Queue, Wi-Fi only, low-battery and VPN rules          │
-└───────────────────────────┬──────────────────────────────┘
-                            │ UniFFI 0.33.0 (coarse snapshots)
-┌───────────────────────────▼──────────────────────────────┐
-│  Pure-Rust Core (core/ -> libkitetorrent_core.so)        │
-│  • librqbit 9.1.0 + Tokio (2 workers) + rustls           │
-│  • Direct POSIX I/O -> 1 MB MediaStore export            │
-└──────────────────────────────────────────────────────────┘
+> Full layer breakdown and `Add Torrent -> Complete -> Export` sequence diagrams live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+### 1. System Architecture
+
+```mermaid
+flowchart TB
+    subgraph Android["Android App Layer (Kotlin · Jetpack Compose)"]
+        UI["Adaptive Compose UI (MainActivity · KiteComponents · KiteTheme)"]
+        Svc["Transfers + TorrentForegroundService (dataSync) + ResumeJobService"]
+        Exp["FileExporter (MediaStore · FileProvider) + AppSettings"]
+    end
+
+    subgraph Bridge["Type-Safe FFI Boundary"]
+        FFI["UniFFI 0.33.0 Generated Bindings"]
+    end
+
+    subgraph Rust["Pure-Rust Core (libkitetorrent_core.so)"]
+        Lib["Engine Facade (lib.rs · input.rs · diagnostics.rs)"]
+        Engine["Patched librqbit 9.1.0 + Tokio (2 workers) + rustls (MSE/PE)"]
+    end
+
+    subgraph OS["Android OS & Storage"]
+        Posix["App-Specific Dir: getExternalFilesDir(null)"]
+        Pub["Public Storage: Downloads/KiteTorrent/"]
+        Net["TCP · µTP · DHT · PeX · LSD (or SOCKS5 Only)"]
+    end
+
+    UI --> Svc
+    UI --> Exp
+    Svc --> FFI
+    FFI --> Lib
+    Lib --> Engine
+    Engine --> Posix
+    Engine --> Net
+    Exp --> Pub
+```
+
+### 2. Zero-Idle-Drain Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Browsing: App opened
+    Browsing --> Idle: Closed (offline engine stops)
+    Browsing --> Active: User adds or resumes torrent
+    Idle --> Active: ResumeJobService triggers
+
+    state Active {
+        [*] --> EngineOnline
+        EngineOnline --> Downloading: Queue slot available
+        Downloading --> Seeding: Download complete
+        Downloading --> Stalled: 30m no progress (auto-pause)
+        Seeding --> Stopped: 2h elapsed or ratio >= 2.0
+    }
+
+    Active --> Blocked: Metered Wi-Fi / Low Battery / Missing VPN
+    Blocked --> Active: Conditions restored
+    Active --> Idle: All paused/done or Android 15+ onTimeout()
+
+    note right of Idle
+        Tokio runtime stopped
+        0 foreground services
+        0 wake/Wi-Fi locks
+        0 DHT traffic
+    end note
+```
+
+### 3. Zero-`code 13` Storage & SOCKS5 Isolation
+
+```mermaid
+flowchart LR
+    Core["Rust Core (Direct POSIX I/O)"] --> AppDir["getExternalFilesDir(null)/info_hash/"]
+    AppDir --> Check{"Already exported?"}
+    Check -- "No" --> Export["FileExporter (1 MB MediaStore stream)"]
+    Check -- "Yes" --> Skip["Skip duplicate copy"]
+    Export --> Pub["Downloads/KiteTorrent/"]
+    Pub --> Share["FileProvider URI (read-only grant)"]
+```
+
+```mermaid
+flowchart LR
+    Proxy["User enables SOCKS5 (socks5:// or socks5h://)"] --> Gate["Strict Proxy Mode"]
+    Gate --> On["All tracker + peer TCP via SOCKS5"]
+    Gate --> Off["DHT, LSD, UPnP, inbound ports & UDP trackers OFF"]
 ```
 
 ---
@@ -116,17 +189,18 @@ Powered by a patched **`librqbit 9.1.0`** + **`rustls`** + **`rustls-platform-ve
 
 ```text
 KiteTorrent/
-├── .github/workflows/ci.yml    # Clippy (-D warnings), unit tests, cargo audit, Android build
+├── .github/workflows/          # ci.yml (clippy, tests, audit, Android) & release.yml
 ├── core/                       # Pure Rust engine (librqbit + tokio + rustls + uniffi)
-│   └── vendor/                 # Patched librqbit crates
+│   └── vendor/                 # Patched librqbit crates (security + MSE/PE)
 ├── android/                    # Native Kotlin + Jetpack Compose app (minSdk 29, targetSdk 35)
 ├── scripts/
 │   ├── build-android-core.sh   # cargo-ndk (16 KB aligned) + uniffi-bindgen generator
 │   └── mse-interop.py          # Encryption interop test against libtorrent
 └── docs/
+    ├── assets/                 # Hero banner, end-to-end flow & hardware benchmark chart
     ├── BENCHMARKS.md           # Measured Ubuntu ISO benchmarks vs LibreTorrent
     ├── SECURITY-AUDIT.md       # Static, Manifest, ELF & APK security audit
-    ├── ARCHITECTURE.md         # Lifecycle, threading, and UniFFI contract
+    ├── ARCHITECTURE.md         # Full Mermaid diagrams, threading & UniFFI contract
     └── PAIN-POINTS.md          # Android torrent failure modes & fixes
 ```
 
