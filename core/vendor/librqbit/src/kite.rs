@@ -8,6 +8,8 @@ use librqbit_core::torrent_metainfo::TorrentMetaV1Info;
 
 pub use tracker_comms::TrackerPolicy;
 
+pub use crate::mse::Encryption;
+
 pub const MAX_METADATA_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_FILES: usize = 20_000;
 pub const DAMAGED_SESSION_FILE: &str = "session.json.damaged";
@@ -23,6 +25,7 @@ pub struct KitePolicy {
     pub allow_lan_peers: bool,
     /// Restore persisted torrents paused; the embedder decides what runs.
     pub restore_paused: bool,
+    pub encryption: Encryption,
 }
 
 impl KitePolicy {

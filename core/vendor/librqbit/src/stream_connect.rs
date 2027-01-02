@@ -66,6 +66,7 @@ pub(crate) struct StreamConnectorArgs {
     pub utp_socket: Option<Arc<UtpSocketUdp>>,
     pub bind_device: Option<BindDevice>,
     pub ipv4_only: bool,
+    pub encryption: crate::mse::Encryption,
 }
 
 impl SocksProxyConfig {
@@ -136,6 +137,7 @@ pub(crate) struct StreamConnector {
     utp_socket: Option<Arc<librqbit_utp::UtpSocketUdp>>,
     stats: ConnectStatsAtomic,
     ipv4_only: bool,
+    pub encryption: crate::mse::Policy,
 }
 
 impl StreamConnector {
@@ -161,6 +163,7 @@ impl StreamConnector {
             bind_device: config.bind_device,
             stats: Default::default(),
             ipv4_only: config.ipv4_only,
+            encryption: crate::mse::Policy::new(config.encryption),
         })
     }
 

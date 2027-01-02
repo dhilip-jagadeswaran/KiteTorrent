@@ -5,6 +5,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import uniffi.kitetorrent_core.EncryptionMode
 import uniffi.kitetorrent_core.TransportMode
 
 enum class ThemeMode(val label: String) {
@@ -18,6 +19,12 @@ enum class TransportPreference(val label: String, val coreMode: TransportMode) {
     BOTH("TCP + µTP", TransportMode.TCP_AND_UTP),
     TCP_ONLY("TCP only", TransportMode.TCP_ONLY),
     UTP_ONLY("µTP only", TransportMode.UTP_ONLY)
+}
+
+enum class EncryptionPreference(val label: String, val summary: String, val coreMode: EncryptionMode) {
+    AUTO("Auto", "Encrypt only for peers that need it, to save battery.", EncryptionMode.AUTO),
+    REQUIRE("Require", "Only encrypted peers. Uses more battery and may find fewer peers.", EncryptionMode.REQUIRE),
+    OFF("Off", "Never encrypt. Peers that require encryption can't connect.", EncryptionMode.OFF)
 }
 
 data class KiteSettings(
@@ -35,6 +42,7 @@ data class KiteSettings(
     val enableLsd: Boolean = false,
     val enableUpnp: Boolean = true,
     val transport: TransportPreference = TransportPreference.BOTH,
+    val encryption: EncryptionPreference = EncryptionPreference.AUTO,
     val ipv4Only: Boolean = false,
     val proxyUrl: String = "",
     val requireVpn: Boolean = false
@@ -62,6 +70,7 @@ object AppSettings {
     private const val KEY_ENABLE_LSD = "enable_lsd"
     private const val KEY_ENABLE_UPNP = "enable_upnp"
     private const val KEY_TRANSPORT = "transport_mode"
+    private const val KEY_ENCRYPTION = "encryption_mode"
     private const val KEY_IPV4_ONLY = "ipv4_only"
     private const val KEY_PROXY_URL = "proxy_url"
     private const val KEY_REQUIRE_VPN = "require_vpn"
@@ -78,6 +87,8 @@ object AppSettings {
         val themeMode = runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME, null)!!) }.getOrDefault(d.themeMode)
         val transport = runCatching { TransportPreference.valueOf(prefs.getString(KEY_TRANSPORT, null)!!) }
             .getOrDefault(d.transport)
+        val encryption = runCatching { EncryptionPreference.valueOf(prefs.getString(KEY_ENCRYPTION, null)!!) }
+            .getOrDefault(d.encryption)
         val loaded = KiteSettings(
             themeMode = themeMode,
             stopSeedingOnComplete = prefs.getBoolean(KEY_STOP_SEED, d.stopSeedingOnComplete),
@@ -93,6 +104,7 @@ object AppSettings {
             enableLsd = prefs.getBoolean(KEY_ENABLE_LSD, d.enableLsd),
             enableUpnp = prefs.getBoolean(KEY_ENABLE_UPNP, d.enableUpnp),
             transport = transport,
+            encryption = encryption,
             ipv4Only = prefs.getBoolean(KEY_IPV4_ONLY, d.ipv4Only),
             proxyUrl = prefs.getString(KEY_PROXY_URL, "") ?: "",
             requireVpn = prefs.getBoolean(KEY_REQUIRE_VPN, d.requireVpn)
@@ -121,6 +133,7 @@ object AppSettings {
             .putBoolean(KEY_ENABLE_LSD, next.enableLsd)
             .putBoolean(KEY_ENABLE_UPNP, next.enableUpnp)
             .putString(KEY_TRANSPORT, next.transport.name)
+            .putString(KEY_ENCRYPTION, next.encryption.name)
             .putBoolean(KEY_IPV4_ONLY, next.ipv4Only)
             .putString(KEY_PROXY_URL, next.proxyUrl.trim())
             .putBoolean(KEY_REQUIRE_VPN, next.requireVpn)

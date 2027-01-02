@@ -1772,6 +1772,8 @@ data class EngineConfig (
     , 
     var `transportMode`: TransportMode
     , 
+    var `encryptionMode`: EncryptionMode
+    , 
     var `ipv4Only`: kotlin.Boolean
     , 
     var `peerLimit`: kotlin.UInt
@@ -1805,6 +1807,7 @@ public object FfiConverterTypeEngineConfig: FfiConverterRustBuffer<EngineConfig>
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterTypeTransportMode.read(buf),
+            FfiConverterTypeEncryptionMode.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
@@ -1822,6 +1825,7 @@ public object FfiConverterTypeEngineConfig: FfiConverterRustBuffer<EngineConfig>
             FfiConverterBoolean.allocationSize(value.`enableLsd`) +
             FfiConverterBoolean.allocationSize(value.`enableUpnp`) +
             FfiConverterTypeTransportMode.allocationSize(value.`transportMode`) +
+            FfiConverterTypeEncryptionMode.allocationSize(value.`encryptionMode`) +
             FfiConverterBoolean.allocationSize(value.`ipv4Only`) +
             FfiConverterUInt.allocationSize(value.`peerLimit`) +
             FfiConverterUInt.allocationSize(value.`downloadLimitBps`) +
@@ -1838,6 +1842,7 @@ public object FfiConverterTypeEngineConfig: FfiConverterRustBuffer<EngineConfig>
             FfiConverterBoolean.write(value.`enableLsd`, buf)
             FfiConverterBoolean.write(value.`enableUpnp`, buf)
             FfiConverterTypeTransportMode.write(value.`transportMode`, buf)
+            FfiConverterTypeEncryptionMode.write(value.`encryptionMode`, buf)
             FfiConverterBoolean.write(value.`ipv4Only`, buf)
             FfiConverterUInt.write(value.`peerLimit`, buf)
             FfiConverterUInt.write(value.`downloadLimitBps`, buf)
@@ -2085,6 +2090,44 @@ public object FfiConverterTypeTorrentSnapshot: FfiConverterRustBuffer<TorrentSna
             FfiConverterOptionalString.write(value.`diagnosticHint`, buf)
     }
 }
+
+
+
+
+enum class EncryptionMode {
+    
+    /**
+     * Plain connections first; encryption only for peers that need it.
+     */
+    AUTO,
+    REQUIRE,
+    OFF;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeEncryptionMode: FfiConverterRustBuffer<EncryptionMode> {
+    override fun read(buf: ByteBuffer) = try {
+        EncryptionMode.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: EncryptionMode) = 4UL
+
+    override fun write(value: EncryptionMode, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
 
 
 

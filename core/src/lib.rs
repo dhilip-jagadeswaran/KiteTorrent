@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::DhtPersistenceConfig;
-use librqbit::kite::{KitePolicy, TrackerPolicy};
+use librqbit::kite::{Encryption, KitePolicy, TrackerPolicy};
 use librqbit::limits::LimitsConfig;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, DhtSessionConfig, Id20,
@@ -78,6 +78,24 @@ impl TransportMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EncryptionMode {
+    /// Plain connections first; encryption only for peers that need it.
+    Auto,
+    Require,
+    Off,
+}
+
+impl EncryptionMode {
+    fn to_core(self) -> Encryption {
+        match self {
+            EncryptionMode::Auto => Encryption::Auto,
+            EncryptionMode::Require => Encryption::Require,
+            EncryptionMode::Off => Encryption::Off,
+        }
+    }
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct EngineConfig {
     pub download_dir: String,
@@ -89,6 +107,7 @@ pub struct EngineConfig {
     pub enable_lsd: bool,
     pub enable_upnp: bool,
     pub transport_mode: TransportMode,
+    pub encryption_mode: EncryptionMode,
     pub ipv4_only: bool,
     pub peer_limit: u32,
     pub download_limit_bps: u32,
@@ -524,6 +543,7 @@ impl KiteEngine {
             },
             allow_lan_peers: enable_lsd,
             restore_paused: true,
+            encryption: config.encryption_mode.to_core(),
         };
         let damaged = state_dir.join(librqbit::kite::DAMAGED_SESSION_FILE);
         let _ = std::fs::rename(&damaged, state_dir.join("session.json.damaged.old"));

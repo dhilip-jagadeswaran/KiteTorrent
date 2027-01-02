@@ -778,6 +778,7 @@ impl Session {
                     utp_socket: listen_result.as_ref().and_then(|l| l.utp_socket.clone()),
                     bind_device: bind_device.clone(),
                     ipv4_only: opts.ipv4_only,
+                    encryption: kite.encryption,
                 })
                 .await
                 .context("error creating stream connector")?,
@@ -989,21 +990,27 @@ impl Session {
         }
 
         // KiteTorrent patch: accept encrypted handshakes too.
-        let info_hashes = self
-            .db
-            .read()
-            .torrents
-            .values()
-            .map(|t| t.info_hash())
-            .collect();
-        // Unknown bytes are no longer rejected at once, so bound the wait.
-        let (mut reader, writer, encrypted_info_hash) = tokio::time::timeout(
-            rwtimeout.min(Duration::from_secs(20)),
-            crate::mse::accept(reader, writer, info_hashes),
-        )
-        .await
-        .context("timed out reading handshake")?
-        .context("error reading handshake")?;
+        let encryption = self.kite.encryption;
+        let (mut reader, writer, encrypted_info_hash) =
+            if encryption == crate::mse::Encryption::Off {
+                (reader, writer, None)
+            } else {
+                let info_hashes = self
+                    .db
+                    .read()
+                    .torrents
+                    .values()
+                    .map(|t| t.info_hash())
+                    .collect();
+                // Unknown bytes are no longer rejected at once, so bound the wait.
+                tokio::time::timeout(
+                    rwtimeout.min(Duration::from_secs(20)),
+                    crate::mse::accept(reader, writer, info_hashes, encryption),
+                )
+                .await
+                .context("timed out reading handshake")?
+                .context("error reading handshake")?
+            };
 
         let mut read_buf = ReadBuf::new();
         let h = read_buf

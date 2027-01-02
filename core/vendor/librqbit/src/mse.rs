@@ -2,7 +2,9 @@
 //! Obfuscates peer traffic; it is not strong privacy (RC4, unauthenticated DH).
 
 use std::{
+    collections::HashSet,
     io::IoSliceMut,
+    net::SocketAddr,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -10,6 +12,7 @@ use std::{
 use anyhow::{Context as _, bail};
 use librqbit_core::Id20;
 use num_bigint::BigUint;
+use parking_lot::Mutex;
 use sha1w::{ISha1, Sha1};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
@@ -27,6 +30,65 @@ const VC: [u8; 8] = [0; 8];
 const CRYPTO_PLAINTEXT: u32 = 1;
 const CRYPTO_RC4: u32 = 2;
 const WRITE_CHUNK: usize = 16 * 1024;
+const MAX_REMEMBERED_PEERS: usize = 4096;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Encryption {
+    /// Connect in plaintext and use encryption when a peer needs it.
+    #[default]
+    Auto,
+    /// Only fully encrypted connections.
+    Require,
+    Off,
+}
+
+/// Encryption policy for one session, plus the peers that needed encryption.
+#[derive(Debug, Default)]
+pub(crate) struct Policy {
+    pub mode: Encryption,
+    encrypted_peers: Mutex<HashSet<SocketAddr>>,
+}
+
+impl Policy {
+    pub fn new(mode: Encryption) -> Self {
+        Policy {
+            mode,
+            ..Default::default()
+        }
+    }
+
+    /// Whether to encrypt the first attempt to `addr`, and whether to retry the other way.
+    pub fn plan(&self, addr: SocketAddr) -> (bool, bool) {
+        match self.mode {
+            Encryption::Auto => (self.encrypted_peers.lock().contains(&addr), true),
+            Encryption::Require => (true, false),
+            Encryption::Off => (false, false),
+        }
+    }
+
+    pub fn remember(&self, addr: SocketAddr, encrypted: bool) {
+        if self.mode != Encryption::Auto {
+            return;
+        }
+        let mut peers = self.encrypted_peers.lock();
+        if !encrypted {
+            peers.remove(&addr);
+            return;
+        }
+        if peers.len() >= MAX_REMEMBERED_PEERS {
+            peers.clear();
+        }
+        peers.insert(addr);
+    }
+}
+
+fn allowed(mode: Encryption) -> u32 {
+    match mode {
+        Encryption::Auto => CRYPTO_PLAINTEXT | CRYPTO_RC4,
+        Encryption::Require => CRYPTO_RC4,
+        Encryption::Off => 0,
+    }
+}
 
 #[derive(Clone)]
 struct Rc4 {
@@ -47,13 +109,19 @@ impl Rc4 {
     }
 
     fn apply(&mut self, data: &mut [u8]) {
+        // Locals and explicit swaps compile to much faster code under opt-level "s".
+        let s = &mut self.s;
+        let (mut i, mut j) = (self.i, self.j);
         for byte in data {
-            self.i = self.i.wrapping_add(1);
-            self.j = self.j.wrapping_add(self.s[self.i as usize]);
-            self.s.swap(self.i as usize, self.j as usize);
-            let k = self.s[self.i as usize].wrapping_add(self.s[self.j as usize]);
-            *byte ^= self.s[k as usize];
+            i = i.wrapping_add(1);
+            let a = s[i as usize];
+            j = j.wrapping_add(a);
+            let b = s[j as usize];
+            s[i as usize] = b;
+            s[j as usize] = a;
+            *byte ^= s[a.wrapping_add(b) as usize];
         }
+        (self.i, self.j) = (i, j);
     }
 }
 
@@ -263,6 +331,7 @@ pub(crate) async fn initiate(
     mut write: BoxAsyncWrite,
     info_hash: Id20,
     initial: &[u8],
+    mode: Encryption,
 ) -> anyhow::Result<(BoxAsyncReadVectored, BoxAsyncWrite)> {
     let dh = Dh::new()?;
     dh.send_public(&mut write).await?;
@@ -277,8 +346,9 @@ pub(crate) async fn initiate(
     for (a, b) in req.iter_mut().zip(hash(&[b"req3", &secret])) {
         *a ^= b;
     }
+    let offer = allowed(mode);
     let mut body = VC.to_vec();
-    body.extend((CRYPTO_PLAINTEXT | CRYPTO_RC4).to_be_bytes());
+    body.extend(offer.to_be_bytes());
     body.extend(0u16.to_be_bytes());
     body.extend(u16::try_from(initial.len())?.to_be_bytes());
     body.extend(initial);
@@ -299,7 +369,7 @@ pub(crate) async fn initiate(
     }
     read_decrypt(&mut read, &mut decrypt, pad_len).await?;
 
-    let ciphers = match select {
+    let ciphers = match select & offer {
         CRYPTO_RC4 => Some((decrypt, encrypt)),
         CRYPTO_PLAINTEXT => None,
         other => bail!("peer selected unknown crypto method {other}"),
@@ -313,10 +383,14 @@ pub(crate) async fn accept(
     mut read: BoxAsyncReadVectored,
     mut write: BoxAsyncWrite,
     info_hashes: Vec<Id20>,
+    mode: Encryption,
 ) -> anyhow::Result<(BoxAsyncReadVectored, BoxAsyncWrite, Option<Id20>)> {
     let mut start = [0u8; 20];
     read.read_exact(&mut start).await?;
     if &start == b"\x13BitTorrent protocol" {
+        if mode == Encryption::Require {
+            bail!("encryption is required");
+        }
         let (read, write) = wrap(read, write, None, start.to_vec());
         return Ok((read, write, None));
     }
@@ -358,10 +432,12 @@ pub(crate) async fn accept(
     let initial_len = u16::from_be_bytes([len[0], len[1]]) as usize;
     let initial = read_decrypt(&mut read, &mut decrypt, initial_len).await?;
 
-    let select = if provide & CRYPTO_RC4 != 0 {
-        CRYPTO_RC4
-    } else if provide & CRYPTO_PLAINTEXT != 0 {
+    // Like libtorrent, save the CPU cost of RC4 unless the peer insists on it.
+    let usable = provide & allowed(mode);
+    let select = if usable & CRYPTO_PLAINTEXT != 0 {
         CRYPTO_PLAINTEXT
+    } else if usable & CRYPTO_RC4 != 0 {
+        CRYPTO_RC4
     } else {
         bail!("peer offered no supported crypto method");
     };

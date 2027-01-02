@@ -13,8 +13,16 @@ from pathlib import Path
 import libtorrent as lt
 
 CORE = Path(__file__).resolve().parent.parent / "core"
-# libtorrent: policy 0 = forced, 2 = disabled; level 1 = plaintext, 2 = RC4.
-MODES = {"rc4": (0, 2), "handshake-only": (0, 1), "off": (2, 3)}
+# libtorrent: policy 0 = forced, 1 = enabled, 2 = disabled; level 1 = plaintext, 2 = RC4.
+MODES = {"rc4": (0, 2), "handshake-only": (0, 1), "off": (2, 3), "either": (1, 3)}
+# (KiteTorrent mode, libtorrent mode, expected result)
+CASES = [
+    ("auto", "rc4", "rc4"),
+    ("auto", "handshake-only", "handshake-only"),
+    ("auto", "off", "off"),
+    ("require", "either", "rc4"),
+    ("off", "either", "off"),
+]
 
 
 def wait(cond, what, timeout=30):
@@ -27,7 +35,7 @@ def wait(cond, what, timeout=30):
 
 def peer_flags(handle, seen):
     for p in handle.get_peer_info():
-        if p.flags & lt.peer_info.handshake:
+        if p.flags & (lt.peer_info.handshake | lt.peer_info.connecting):
             continue
         if p.flags & lt.peer_info.rc4_encrypted:
             seen.add("rc4")
@@ -37,7 +45,7 @@ def peer_flags(handle, seen):
             seen.add("off")
 
 
-def run(work, mode, transport, kite_downloads):
+def run(work, kite_mode, mode, expected, transport, kite_downloads):
     policy, level = MODES[mode]
     utp = transport == "utp"
     ses = lt.session({
@@ -73,7 +81,7 @@ def run(work, mode, transport, kite_downloads):
     params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
     handle = ses.add_torrent(params)
 
-    env = dict(os.environ, KITE_INTEROP_DIR=str(work))
+    env = dict(os.environ, KITE_INTEROP_DIR=str(work), KITE_INTEROP_ENCRYPTION=kite_mode)
     if utp:
         env["KITE_INTEROP_UTP"] = "1"
     if kite_downloads:
@@ -101,7 +109,7 @@ def run(work, mode, transport, kite_downloads):
     finally:
         kite.kill()
         kite.wait()
-    if kite.returncode or seen != {mode}:
+    if kite.returncode or seen != {expected}:
         raise RuntimeError(f"exit {kite.returncode}, negotiated {seen}\n{output}")
 
 
@@ -109,12 +117,12 @@ def main():
     subprocess.run(["cargo", "test", "-q", "--lib", "--no-run"], cwd=CORE, check=True)
     failed = 0
     for transport in ("tcp", "utp"):
-        for mode in MODES:
+        for kite_mode, mode, expected in CASES:
             for kite_downloads in (True, False):
-                name = f"{transport} {mode} {'outgoing' if kite_downloads else 'incoming'}"
+                name = f"{transport} {kite_mode}/{mode} {'outgoing' if kite_downloads else 'incoming'}"
                 with tempfile.TemporaryDirectory() as tmp:
                     try:
-                        run(Path(tmp), mode, transport, kite_downloads)
+                        run(Path(tmp), kite_mode, mode, expected, transport, kite_downloads)
                         print("ok  ", name, flush=True)
                     except Exception as e:
                         failed += 1

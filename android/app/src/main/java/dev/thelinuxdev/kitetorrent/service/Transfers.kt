@@ -361,6 +361,7 @@ object Transfers {
             enableLsd = s.enableLsd,
             enableUpnp = s.enableUpnp,
             transportMode = s.transport.coreMode,
+            encryptionMode = s.encryption.coreMode,
             ipv4Only = s.ipv4Only,
             peerLimit = s.peerLimit.toUInt(),
             downloadLimitBps = s.downloadLimitBps,

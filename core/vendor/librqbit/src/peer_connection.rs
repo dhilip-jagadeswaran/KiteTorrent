@@ -117,6 +117,19 @@ pub(crate) async fn with_timeout<T>(
     fut.await
 }
 
+type OutgoingHandshake = (
+    ConnectionKind,
+    BoxAsyncReadVectored,
+    BoxAsyncWrite,
+    ReadBuf,
+    Handshake,
+);
+
+enum HandshakeError {
+    Connect(Error),
+    Refused(Error),
+}
+
 struct ManagePeerArgs {
     handshake_supports_extended: bool,
     read_buf: ReadBuf,
@@ -213,7 +226,6 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
         have_broadcast: tokio::sync::broadcast::Receiver<ValidPieceIndex>,
     ) -> Result<()> {
-        use tokio::io::AsyncWriteExt;
         let rwtimeout = self
             .options
             .read_write_timeout
@@ -225,53 +237,31 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .unwrap_or_else(|| Duration::from_secs(10));
 
         let now = Instant::now();
-        let (ckind, read, write) = with_timeout(
-            "connecting",
-            connect_timeout,
-            self.connector.connect(self.addr),
-        )
-        .await?;
 
-        let mut handshake = [0u8; 68];
-        Handshake::new(self.info_hash, self.peer_id).serialize_unchecked_len(&mut handshake);
-        let handshake = &handshake[..];
-
-        // KiteTorrent patch: prefer encryption; peers that don't speak it get a second,
-        // plaintext connection. The read timeout can be minutes, too long to wait here.
-        let encrypted = tokio::time::timeout(
-            connect_timeout.min(rwtimeout),
-            crate::mse::initiate(read, write, self.info_hash, handshake),
-        )
-        .await;
-        let (ckind, mut read, mut write) = match encrypted {
-            Ok(Ok((read, write))) => (ckind, read, write),
-            failed => {
-                match failed {
-                    Ok(Err(e)) => trace!("encrypted handshake failed: {e:#}"),
-                    _ => trace!("encrypted handshake timed out"),
-                }
-                let (ckind, read, mut write) = with_timeout(
-                    "connecting",
-                    connect_timeout,
-                    self.connector.connect(self.addr),
-                )
-                .await?;
-                with_timeout(
-                    "writing",
-                    rwtimeout,
-                    write.write_all(handshake).map_err(Error::WriteHandshake),
-                )
-                .await?;
-                (ckind, read, write)
-            }
+        // KiteTorrent patch: if the peer refuses one handshake, reconnect with the other.
+        // Magnet lookups try each peer once, so the retry can't wait for a later attempt.
+        let policy = &self.connector.encryption;
+        let (mut encrypted, may_retry) = policy.plan(self.addr);
+        let mut result = self
+            .handshake_outgoing(encrypted, may_retry, connect_timeout, rwtimeout)
+            .await;
+        if may_retry && let Err(HandshakeError::Refused(e)) = &result {
+            trace!(encrypted, "handshake failed, retrying the other way: {e:#}");
+            encrypted = !encrypted;
+            result = self
+                .handshake_outgoing(encrypted, false, connect_timeout, rwtimeout)
+                .await;
+        }
+        let (ckind, read, write, read_buf, h) = match result {
+            Ok(done) => done,
+            Err(HandshakeError::Connect(e) | HandshakeError::Refused(e)) => return Err(e),
         };
+        policy.remember(self.addr, encrypted);
 
         async move {
             self.handler.on_connected(now.elapsed());
 
             let mut write_buf = Box::new([0u8; MAX_MSG_LEN]);
-            let mut read_buf = ReadBuf::new();
-            let h = read_buf.read_handshake(&mut read, rwtimeout).await?;
             let handshake_supports_extended = h.supports_extended();
             trace!(
                 peer_id=?h.peer_id,
@@ -301,6 +291,62 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         }
         .instrument(trace_span!("", kind=%ckind))
         .await
+    }
+
+    async fn handshake_outgoing(
+        &self,
+        encrypted: bool,
+        will_retry: bool,
+        connect_timeout: Duration,
+        rwtimeout: Duration,
+    ) -> std::result::Result<OutgoingHandshake, HandshakeError> {
+        use HandshakeError::{Connect, Refused};
+        use tokio::io::AsyncWriteExt;
+
+        let (ckind, mut read, mut write) = with_timeout(
+            "connecting",
+            connect_timeout,
+            self.connector.connect(self.addr),
+        )
+        .await
+        .map_err(Connect)?;
+
+        let mut handshake = [0u8; 68];
+        Handshake::new(self.info_hash, self.peer_id).serialize_unchecked_len(&mut handshake);
+        // The read timeout can be minutes, too long to wait before a retry.
+        let short = connect_timeout.min(rwtimeout);
+        if encrypted {
+            (read, write) = with_timeout(
+                "encrypted handshake",
+                short,
+                crate::mse::initiate(
+                    read,
+                    write,
+                    self.info_hash,
+                    &handshake,
+                    self.connector.encryption.mode,
+                )
+                .map_err(Error::Anyhow),
+            )
+            .await
+            .map_err(Refused)?;
+        } else {
+            with_timeout(
+                "writing",
+                rwtimeout,
+                write.write_all(&handshake).map_err(Error::WriteHandshake),
+            )
+            .await
+            .map_err(Refused)?;
+        }
+
+        let mut read_buf = ReadBuf::new();
+        let wait = if will_retry { short } else { rwtimeout };
+        let h = read_buf
+            .read_handshake(&mut read, wait)
+            .await
+            .map_err(Refused)?;
+        Ok((ckind, read, write, read_buf, h))
     }
 
     async fn manage_peer(&self, args: ManagePeerArgs) -> Result<()> {
