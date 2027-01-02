@@ -14,7 +14,7 @@ Examples, the web UI, test resources and the build script were removed.
 | Tracker limits | `tracker_comms.rs` | 30 s HTTP timeout, 1 MiB response cap, clamped announce intervals. |
 | Privacy | `session.rs`, `stream_connect.rs` | Private torrents never get extra trackers. Magnets that name trackers skip extras until resolved. Proxy URLs stay out of errors. |
 | Peers | `torrent_state/live/mod.rs` | Filter peers by address. Apply the configured keep-alive. |
-| Peer encryption | `mse.rs`, `peer_connection.rs`, `session.rs`, `Cargo.toml` | MSE/PE with `num-bigint`. Outgoing connections try encryption, then reconnect in plaintext. Incoming connections accept both and prefer RC4. |
+| Peer encryption | `mse.rs`, `kite.rs`, `stream_connect.rs`, `peer_connection.rs`, `session.rs`, `Cargo.toml` | MSE/PE with `num-bigint`. In Auto mode outgoing connections try plaintext, reconnect with encryption if refused, and remember peers that needed it. Incoming connections accept both and prefer an encrypted handshake with plaintext data. Require allows only RC4; Off allows only plaintext. |
 | Lifecycle | `torrent_state/mod.rs`, `session.rs` | Honor pause and resume during the file check. Restore paused. Fall back when the saved DHT port is taken. |
 | Persistence | `session_persistence/json.rs`, `session.rs` | Move a damaged `session.json` aside and skip entries that can't be restored. |
 | Storage | `storage/filesystem/fs.rs` | Open file handles on demand, at most 64 per torrent. |

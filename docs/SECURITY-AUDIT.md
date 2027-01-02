@@ -25,14 +25,18 @@ A second review of `v0.1.3` found the issues below. Each is fixed in `v0.1.4`.
 
 **Still open:** `cargo audit` skips the vendored crates.
 
-## Peer encryption (`v0.1.5`)
+## Peer encryption (since `v0.1.5`)
 
-The vendored `librqbit` now supports MSE/PE. Outgoing connections try encryption first and fall back to plaintext. Incoming connections accept both, and full RC4 is chosen when the peer offers it.
+The vendored `librqbit` supports MSE/PE. The behavior follows libtorrent's defaults and is chosen with one setting:
+
+- **Auto (default):** Outgoing connections start in plaintext and reconnect with encryption if the peer refuses. Peers that needed encryption are remembered until the engine stops. Incoming connections accept both, and when the peer allows it only the handshake is encrypted, to save CPU.
+- **Require:** Only fully encrypted (RC4) connections are made or accepted.
+- **Off:** Only plaintext connections are made or accepted.
 
 - MSE/PE is obfuscation. It uses RC4 and an unauthenticated Diffie-Hellman exchange, so it does not stop an active attacker and does not hide your IP address.
-- There is no setting to require encryption yet, so a peer can still connect in plaintext.
+- In Auto mode most peer traffic is not encrypted.
 - Padding and the initial payload are length-limited, the incoming handshake has a 20-second timeout, and a mismatch between the negotiated and the handshake info hash is rejected.
-- CI checks RC4, handshake-only and plaintext transfers against libtorrent in both directions over TCP and µTP.
+- CI checks all three modes against libtorrent in both directions over TCP and µTP.
 
 ---
 

@@ -107,7 +107,7 @@ adb shell dumpsys power | awk '/^Wake Locks: size=/,/^Suspend Blockers:/'
 
 Powered by a patched **`librqbit 9.1.0`** + **`rustls`** + **`rustls-platform-verifier`**:
 - **Supported:** `TCP + µTP`, DHT (persistent), PeX (`ut_pex`), LSD, UPnP, fastresume, live runtime download/upload rate limits, selective file download, IPv4-only mode, `socks5://` and `socks5h://` proxy, download queue, seeding limits (2 hours or ratio 2).
-- **Peer encryption (MSE/PE):** Added in KiteTorrent's patched `librqbit`. Outgoing connections try encryption first and fall back to plaintext; incoming connections accept both. This obfuscates traffic and lets peers that require encryption connect. It does not hide your IP address or protect against an active attacker.
+- **Peer encryption (MSE/PE):** Added in KiteTorrent's patched `librqbit`, with an Auto / Require / Off setting under Advanced engine. Auto, the default, follows libtorrent: it connects in plaintext, retries with encryption when a peer refuses, and accepts both kinds of incoming connection. Require allows only fully encrypted connections. Encryption obfuscates traffic. It does not hide your IP address or protect against an active attacker.
 - **Not yet in `librqbit 9.1.0`:** NAT-PMP/PCP, WebSeeds (BEP 19), BitTorrent v2-only torrents. Uploading during a download can be limited to 50 KB/s but not turned off.
 
 ---
