@@ -74,91 +74,19 @@ adb shell dumpsys power | awk '/^Wake Locks: size=/,/^Suspend Blockers:/'
 
 ## Architecture & Flows
 
-> Full layer breakdown and `Add Torrent -> Complete -> Export` sequence diagrams live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> Full layer breakdown, UniFFI contract, and `Add Torrent -> Complete -> Export` sequence diagrams live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ### 1. System Architecture
 
-```mermaid
-flowchart TB
-    subgraph Android["Android App Layer (Kotlin · Jetpack Compose)"]
-        UI["Adaptive Compose UI (MainActivity · KiteComponents · KiteTheme)"]
-        Svc["Transfers + TorrentForegroundService (dataSync) + ResumeJobService"]
-        Exp["FileExporter (MediaStore · FileProvider) + AppSettings"]
-    end
-
-    subgraph Bridge["Type-Safe FFI Boundary"]
-        FFI["UniFFI 0.33.0 Generated Bindings"]
-    end
-
-    subgraph Rust["Pure-Rust Core (libkitetorrent_core.so)"]
-        Lib["Engine Facade (lib.rs · input.rs · diagnostics.rs)"]
-        Engine["Patched librqbit 9.1.0 + Tokio (2 workers) + rustls (MSE/PE)"]
-    end
-
-    subgraph OS["Android OS & Storage"]
-        Posix["App-Specific Dir: getExternalFilesDir(null)"]
-        Pub["Public Storage: Downloads/KiteTorrent/"]
-        Net["TCP · µTP · DHT · PeX · LSD (or SOCKS5 Only)"]
-    end
-
-    UI --> Svc
-    UI --> Exp
-    Svc --> FFI
-    FFI --> Lib
-    Lib --> Engine
-    Engine --> Posix
-    Engine --> Net
-    Exp --> Pub
-```
+<img src="docs/assets/kitetorrent-architecture.png" alt="KiteTorrent System Architecture — Android Jetpack Compose UI, UniFFI 0.33.0 Bridge, Pure-Rust librqbit 9.1.0 Core, Scoped Storage & Network" width="100%" />
 
 ### 2. Zero-Idle-Drain Lifecycle
 
-```mermaid
-stateDiagram-v2
-    [*] --> Idle
-    Idle --> Browsing: App opened
-    Browsing --> Idle: Closed (offline engine stops)
-    Browsing --> Active: User adds or resumes torrent
-    Idle --> Active: ResumeJobService triggers
+<img src="docs/assets/kitetorrent-lifecycle.png" alt="KiteTorrent Zero-Idle-Drain Runtime Lifecycle — Idle, Browsing, Active Foreground Service, and Blocked Policy States" width="100%" />
 
-    state Active {
-        [*] --> EngineOnline
-        EngineOnline --> Downloading: Queue slot available
-        Downloading --> Seeding: Download complete
-        Downloading --> Stalled: 30m no progress (auto-pause)
-        Seeding --> Stopped: 2h elapsed or ratio >= 2.0
-    }
+### 3. Zero-`code 13` Storage & Strict SOCKS5 Isolation
 
-    Active --> Blocked: Metered Wi-Fi / Low Battery / Missing VPN
-    Blocked --> Active: Conditions restored
-    Active --> Idle: All paused/done or Android 15+ onTimeout()
-
-    note right of Idle
-        Tokio runtime stopped
-        0 foreground services
-        0 wake/Wi-Fi locks
-        0 DHT traffic
-    end note
-```
-
-### 3. Zero-`code 13` Storage & SOCKS5 Isolation
-
-```mermaid
-flowchart LR
-    Core["Rust Core (Direct POSIX I/O)"] --> AppDir["getExternalFilesDir(null)/info_hash/"]
-    AppDir --> Check{"Already exported?"}
-    Check -- "No" --> Export["FileExporter (1 MB MediaStore stream)"]
-    Check -- "Yes" --> Skip["Skip duplicate copy"]
-    Export --> Pub["Downloads/KiteTorrent/"]
-    Pub --> Share["FileProvider URI (read-only grant)"]
-```
-
-```mermaid
-flowchart LR
-    Proxy["User enables SOCKS5 (socks5:// or socks5h://)"] --> Gate["Strict Proxy Mode"]
-    Gate --> On["All tracker + peer TCP via SOCKS5"]
-    Gate --> Off["DHT, LSD, UPnP, inbound ports & UDP trackers OFF"]
-```
+<img src="docs/assets/kitetorrent-storage-proxy.png" alt="KiteTorrent Scoped Storage Pipeline and Strict SOCKS5 Proxy Isolation Flow" width="100%" />
 
 ---
 
