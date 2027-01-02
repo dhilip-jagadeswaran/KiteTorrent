@@ -23,7 +23,16 @@ A second review of `v0.1.3` found the issues below. Each is fixed in `v0.1.4`.
 | No VPN kill switch | Optional "Require VPN" binds the process to the VPN. |
 | Public APKs were signed with a debug key | Releases from `v0.1.4` use a private release key. |
 
-**Still open:** Peer traffic is unencrypted because `librqbit` lacks MSE/PE. `cargo audit` skips the vendored crates.
+**Still open:** `cargo audit` skips the vendored crates.
+
+## Peer encryption (after `v0.1.4`)
+
+The vendored `librqbit` now supports MSE/PE. Outgoing connections try encryption first and fall back to plaintext. Incoming connections accept both, and full RC4 is chosen when the peer offers it.
+
+- MSE/PE is obfuscation. It uses RC4 and an unauthenticated Diffie-Hellman exchange, so it does not stop an active attacker and does not hide your IP address.
+- There is no setting to require encryption yet, so a peer can still connect in plaintext.
+- Padding and the initial payload are length-limited, the incoming handshake has a 20-second timeout, and a mismatch between the negotiated and the handshake info hash is rejected.
+- CI checks RC4, handshake-only and plaintext transfers against libtorrent in both directions over TCP and µTP.
 
 ---
 
