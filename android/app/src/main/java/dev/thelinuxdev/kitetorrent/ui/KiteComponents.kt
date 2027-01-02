@@ -1550,7 +1550,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text("Apache License 2.0", style = MaterialTheme.typography.titleSmall, color = p.textPrimary)
                     Text(
-                        "No analytics, no telemetry, no ads, and zero All Files Access permission. Like any BitTorrent client, KiteTorrent shares your IP address with peers and trackers, and peer traffic is not encrypted. Use a VPN or SOCKS5 proxy to hide your address.",
+                        "No analytics, no telemetry, no ads, and zero All Files Access permission. Like any BitTorrent client, KiteTorrent shares your IP address with peers and trackers. Peer traffic is encrypted when the other peer supports it, but that only obscures it. Use a VPN or SOCKS5 proxy to hide your address.",
                         style = MaterialTheme.typography.bodySmall,
                         color = p.textSecondary
                     )

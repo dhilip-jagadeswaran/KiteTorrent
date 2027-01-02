@@ -99,7 +99,7 @@ adb shell dumpsys power | awk '/^Wake Locks: size=/,/^Suspend Blockers:/'
 - **Private torrents:** The optional extra public trackers are never added to private torrents.
 - **Untrusted input:** Torrent metadata is validated before use, trackers and peers on loopback or private addresses are refused, and tracker responses are size- and time-limited. See [`core/vendor/README.md`](core/vendor/README.md).
 - **Quiet when idle:** Opening the app starts no DHT, UPnP, or listening port until something downloads. Local discovery is off by default.
-- **Automated CI:** GitHub Actions runs `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo audit`, and the Android unit tests and build.
+- **Automated CI:** GitHub Actions runs `cargo clippy --all-targets -- -D warnings`, `cargo test`, an encryption interop test against libtorrent, `cargo audit`, and the Android unit tests and build.
 
 ---
 
@@ -107,7 +107,8 @@ adb shell dumpsys power | awk '/^Wake Locks: size=/,/^Suspend Blockers:/'
 
 Powered by a patched **`librqbit 9.1.0`** + **`rustls`** + **`rustls-platform-verifier`**:
 - **Supported:** `TCP + µTP`, DHT (persistent), PeX (`ut_pex`), LSD, UPnP, fastresume, live runtime download/upload rate limits, selective file download, IPv4-only mode, `socks5://` and `socks5h://` proxy, download queue, seeding limits (2 hours or ratio 2).
-- **Not yet in `librqbit 9.1.0`:** MSE/PE peer protocol obfuscation, NAT-PMP/PCP, WebSeeds (BEP 19), BitTorrent v2-only torrents. Uploading during a download can be limited to 50 KB/s but not turned off.
+- **Peer encryption (MSE/PE):** Added in KiteTorrent's patched `librqbit`. Outgoing connections try encryption first and fall back to plaintext; incoming connections accept both. This obfuscates traffic and lets peers that require encryption connect. It does not hide your IP address or protect against an active attacker.
+- **Not yet in `librqbit 9.1.0`:** NAT-PMP/PCP, WebSeeds (BEP 19), BitTorrent v2-only torrents. Uploading during a download can be limited to 50 KB/s but not turned off.
 
 ---
 
@@ -120,7 +121,8 @@ KiteTorrent/
 │   └── vendor/                 # Patched librqbit crates
 ├── android/                    # Native Kotlin + Jetpack Compose app (minSdk 29, targetSdk 35)
 ├── scripts/
-│   └── build-android-core.sh   # cargo-ndk (16 KB aligned) + uniffi-bindgen generator
+│   ├── build-android-core.sh   # cargo-ndk (16 KB aligned) + uniffi-bindgen generator
+│   └── mse-interop.py          # Encryption interop test against libtorrent
 └── docs/
     ├── BENCHMARKS.md           # Measured Ubuntu ISO benchmarks vs LibreTorrent
     ├── SECURITY-AUDIT.md       # Static, Manifest, ELF & APK security audit
@@ -140,6 +142,8 @@ KiteTorrent/
 ```bash
 # 1. Lint & test Rust core
 cd core && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+# Optional: check encryption against libtorrent (needs python3-libtorrent)
+python3 ../scripts/mse-interop.py
 
 # 2. Cross-compile 16 KB-aligned Android .so libs & regenerate UniFFI bindings
 cd .. && ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/27.2.12479018" ./scripts/build-android-core.sh
