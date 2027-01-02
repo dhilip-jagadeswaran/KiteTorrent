@@ -44,6 +44,8 @@ pub enum Error {
     #[error("timeout {0}")]
     Timeout(&'static str),
 
+    #[error("handshake refused, will retry")]
+    RetryDeferred(bool),
     #[error("peer disconnected while reading handshake")]
     PeerDisconnectedReadingHandshake,
     #[error("peer disconnected")]

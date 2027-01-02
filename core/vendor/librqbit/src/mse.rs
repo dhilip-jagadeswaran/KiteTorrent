@@ -2,7 +2,7 @@
 //! Obfuscates peer traffic; it is not strong privacy (RC4, unauthenticated DH).
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     io::IoSliceMut,
     net::SocketAddr,
     pin::Pin,
@@ -42,11 +42,12 @@ pub enum Encryption {
     Off,
 }
 
-/// Encryption policy for one session, plus the peers that needed encryption.
+/// Encryption policy for one session, plus what it learned about peers.
 #[derive(Debug, Default)]
 pub(crate) struct Policy {
     pub mode: Encryption,
-    encrypted_peers: Mutex<HashSet<SocketAddr>>,
+    // true: the peer needed encryption. false: it refused both handshakes.
+    peers: Mutex<HashMap<SocketAddr, bool>>,
 }
 
 impl Policy {
@@ -60,7 +61,10 @@ impl Policy {
     /// Whether to encrypt the first attempt to `addr`, and whether to retry the other way.
     pub fn plan(&self, addr: SocketAddr) -> (bool, bool) {
         match self.mode {
-            Encryption::Auto => (self.encrypted_peers.lock().contains(&addr), true),
+            Encryption::Auto => match self.peers.lock().get(&addr) {
+                Some(&encrypted) => (encrypted, encrypted),
+                None => (false, true),
+            },
             Encryption::Require => (true, false),
             Encryption::Off => (false, false),
         }
@@ -70,15 +74,24 @@ impl Policy {
         if self.mode != Encryption::Auto {
             return;
         }
-        let mut peers = self.encrypted_peers.lock();
-        if !encrypted {
-            peers.remove(&addr);
-            return;
+        if encrypted {
+            self.store(addr, true);
+        } else {
+            self.peers.lock().remove(&addr);
         }
+    }
+
+    /// Most peers that refuse both handshakes are unusable, so stop retrying them.
+    pub fn remember_refused(&self, addr: SocketAddr) {
+        self.store(addr, false);
+    }
+
+    fn store(&self, addr: SocketAddr, encrypted: bool) {
+        let mut peers = self.peers.lock();
         if peers.len() >= MAX_REMEMBERED_PEERS {
             peers.clear();
         }
-        peers.insert(addr);
+        peers.insert(addr, encrypted);
     }
 }
 

@@ -25,7 +25,7 @@ use tracing::trace;
 
 use crate::{
     peer_connection::{
-        PeerConnection, PeerConnectionHandler, PeerConnectionOptions, WriterRequest,
+        PeerConnection, PeerConnectionHandler, PeerConnectionOptions, Retry, WriterRequest,
     },
     spawn_utils::BlockingSpawner,
     stream_connect::{ConnectionKind, StreamConnector},
@@ -39,6 +39,7 @@ pub(crate) async fn read_metainfo_from_peer(
     spawner: BlockingSpawner,
     connector: Arc<StreamConnector>,
     client_name_and_version: String,
+    retry: Retry,
 ) -> anyhow::Result<TorrentAndInfoBytes> {
     let (result_tx, result_rx) = tokio::sync::oneshot::channel::<
         Result<(TorrentMetaV1Info<ByteBufOwned>, ByteBufOwned), bencode::DeserializeError>,
@@ -52,7 +53,7 @@ pub(crate) async fn read_metainfo_from_peer(
         locked: RwLock::new(None),
         client_name_and_version,
     };
-    let connection = PeerConnection::new(
+    let mut connection = PeerConnection::new(
         addr,
         info_hash,
         peer_id,
@@ -61,6 +62,7 @@ pub(crate) async fn read_metainfo_from_peer(
         spawner,
         connector,
     );
+    connection.retry = retry;
 
     let result_reader = result_rx;
     let (_, brx) = tokio::sync::broadcast::channel(1);

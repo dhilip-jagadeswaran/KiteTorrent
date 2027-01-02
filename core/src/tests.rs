@@ -774,6 +774,81 @@ fn encryption_modes_choose_the_handshake() {
     }
 }
 
+/// Hangs up on every connection and logs whether each one opened encrypted.
+fn refusing_peer(log: std::sync::mpsc::Sender<bool>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut first = [0u8; 20];
+            if client.read_exact(&mut first).is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+                if log.send(first != BT_HEADER).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    addr
+}
+
+#[test]
+fn auto_mode_limits_retries() {
+    let rt = Runtime::new().unwrap();
+    let dir = TempDir::new("retries");
+    let tcp = ListenerMode::TcpOnly;
+    let seeder = local_session(&rt, dir.0.join("seed"), tcp, None, Encryption::Require);
+    let (id, torrent) = seed_file(&rt, &seeder, &dir.0.join("seed"), &[5u8; 50_000]);
+    let magnet = format!("magnet:?xt=urn:btih:{}", id.as_string());
+    let resolve = |client: &Arc<Session>, peers: Vec<SocketAddr>, wait: u64| {
+        let opts = AddTorrentOptions {
+            list_only: true,
+            initial_peers: Some(peers),
+            peer_opts: Some(librqbit::PeerConnectionOptions {
+                read_write_timeout: Some(Duration::from_secs(wait)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        rt.block_on(async {
+            let add = client.add_torrent(AddTorrent::from_url(&magnet), Some(opts));
+            tokio::time::timeout(Duration::from_secs(15), add)
+                .await
+                .expect("magnet lookup hung")
+                .is_ok()
+        })
+    };
+    let client = local_session(&rt, dir.0.join("dl"), tcp, None, Encryption::Auto);
+
+    // Untried peers are asked before any refusal is retried with encryption.
+    let (tx, log) = std::sync::mpsc::channel();
+    let peers: Vec<_> = (0..48).map(|_| refusing_peer(tx.clone())).collect();
+    assert!(!resolve(&client, peers.clone(), 10));
+    let seen: Vec<bool> = log.try_iter().collect();
+    assert_eq!(seen.len(), 96);
+    assert_eq!(seen.iter().filter(|&&encrypted| encrypted).count(), 48);
+    // Lookups run 16 at a time, so the last 16 plain attempts may overlap the first retries.
+    assert!(!seen[..32].contains(&true));
+
+    // A peer that refused both ways gets a single plain attempt from then on.
+    add_from(&rt, &client, &torrent, peers[0]);
+    assert!(!log.recv_timeout(Duration::from_secs(10)).unwrap());
+    assert!(log.recv_timeout(Duration::from_millis(500)).is_err());
+
+    // A silent peer is waited on and not retried.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    assert!(!resolve(&client, vec![silent.local_addr().unwrap()], 1));
+    silent.accept().unwrap();
+    silent.set_nonblocking(true).unwrap();
+    assert!(silent.accept().is_err());
+
+    // The deferred retry still reaches a peer that requires encryption.
+    assert!(resolve(&client, vec![seeder.listen_addr().unwrap()], 10));
+    rt.block_on(client.stop());
+    rt.block_on(seeder.stop());
+}
+
 /// Manual check against another client. Set KITE_INTEROP_DIR to a folder holding
 /// `seed/data.bin` and `data.torrent`. With KITE_INTEROP_PEER set, downloads from that
 /// peer; otherwise seeds and writes the listen address to `addr`.

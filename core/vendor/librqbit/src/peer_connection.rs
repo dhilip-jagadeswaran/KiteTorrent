@@ -94,6 +94,17 @@ pub(crate) struct PeerConnection<H> {
     options: PeerConnectionOptions,
     spawner: BlockingSpawner,
     connector: Arc<StreamConnector>,
+    pub retry: Retry,
+}
+
+/// When to try the other handshake after a refusal.
+#[derive(Clone, Copy)]
+pub(crate) enum Retry {
+    Now,
+    /// Fail with `Error::RetryDeferred` so the caller can retry later.
+    Defer,
+    /// Make only the retry, with encryption if `true`.
+    Only(bool),
 }
 
 #[cfg(not(feature = "miri"))]
@@ -158,6 +169,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             spawner,
             options: options.unwrap_or_default(),
             connector,
+            retry: Retry::Now,
         }
     }
 
@@ -239,18 +251,32 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         let now = Instant::now();
 
         // KiteTorrent patch: if the peer refuses one handshake, reconnect with the other.
-        // Magnet lookups try each peer once, so the retry can't wait for a later attempt.
         let policy = &self.connector.encryption;
-        let (mut encrypted, may_retry) = policy.plan(self.addr);
+        let mut retrying = matches!(self.retry, Retry::Only(_));
+        let (mut encrypted, may_retry) = match self.retry {
+            Retry::Only(encrypted) => (encrypted, false),
+            _ => policy.plan(self.addr),
+        };
         let mut result = self
-            .handshake_outgoing(encrypted, may_retry, connect_timeout, rwtimeout)
+            .handshake_outgoing(encrypted, connect_timeout, rwtimeout)
             .await;
-        if may_retry && let Err(HandshakeError::Refused(e)) = &result {
+        if may_retry
+            && let Err(HandshakeError::Refused(e)) = &result
+            // Peers that require encryption hang up; silent ones rarely answer a retry.
+            && (encrypted || !matches!(e, Error::Timeout(_)))
+        {
             trace!(encrypted, "handshake failed, retrying the other way: {e:#}");
             encrypted = !encrypted;
+            if matches!(self.retry, Retry::Defer) {
+                return Err(Error::RetryDeferred(encrypted));
+            }
+            retrying = true;
             result = self
-                .handshake_outgoing(encrypted, false, connect_timeout, rwtimeout)
+                .handshake_outgoing(encrypted, connect_timeout, rwtimeout)
                 .await;
+        }
+        if retrying && matches!(result, Err(HandshakeError::Refused(_))) {
+            policy.remember_refused(self.addr);
         }
         let (ckind, read, write, read_buf, h) = match result {
             Ok(done) => done,
@@ -296,7 +322,6 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
     async fn handshake_outgoing(
         &self,
         encrypted: bool,
-        will_retry: bool,
         connect_timeout: Duration,
         rwtimeout: Duration,
     ) -> std::result::Result<OutgoingHandshake, HandshakeError> {
@@ -313,7 +338,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
         let mut handshake = [0u8; 68];
         Handshake::new(self.info_hash, self.peer_id).serialize_unchecked_len(&mut handshake);
-        // The read timeout can be minutes, too long to wait before a retry.
+        // The read timeout can be minutes, too long to wait on a silent peer.
         let short = connect_timeout.min(rwtimeout);
         if encrypted {
             (read, write) = with_timeout(
@@ -341,7 +366,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         }
 
         let mut read_buf = ReadBuf::new();
-        let wait = if will_retry { short } else { rwtimeout };
+        let wait = if encrypted { short } else { rwtimeout };
         let h = read_buf
             .read_handshake(&mut read, wait)
             .await

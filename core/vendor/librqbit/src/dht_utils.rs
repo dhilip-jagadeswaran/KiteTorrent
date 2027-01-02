@@ -8,7 +8,7 @@ use librqbit_core::torrent_metainfo::TorrentMetaV1Info;
 use tracing::{Instrument, debug, debug_span};
 
 use crate::{
-    peer_connection::PeerConnectionOptions, peer_info_reader, spawn_utils::BlockingSpawner,
+    peer_connection::{PeerConnectionOptions, Retry}, peer_info_reader, spawn_utils::BlockingSpawner,
     stream_connect::StreamConnector,
 };
 use librqbit_core::hash_id::Id20;
@@ -42,30 +42,42 @@ pub async fn read_metainfo_from_peer_receiver<A: Stream<Item = SocketAddr> + Unp
 
     let semaphore = tokio::sync::Semaphore::new(16);
 
+    let read_info = |addr, retry| {
+        let attempt = peer_info_reader::read_metainfo_from_peer(
+            addr,
+            peer_id,
+            info_hash,
+            peer_connection_options,
+            // This shouldn't be called anyway as we aren't reading/writing to disk, so it's
+            // ok not to use a shared one.
+            BlockingSpawner::new(1),
+            connector.clone(),
+            client_name_and_version.clone(),
+            retry,
+        )
+        .instrument(debug_span!("read_metainfo_from_peer", ?addr));
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(45), attempt)
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r)
+        }
+    };
+
     let read_info_guarded = |addr| {
-        let semaphore = &semaphore;
-        let connector = connector.clone();
-        let client_name_and_version = client_name_and_version.clone();
+        let (semaphore, read_info) = (&semaphore, &read_info);
         async move {
             let token = semaphore.acquire().await?;
-            let ret = tokio::time::timeout(std::time::Duration::from_secs(45), peer_info_reader::read_metainfo_from_peer(
-                addr,
-                peer_id,
-                info_hash,
-                peer_connection_options,
-                // This shouldn't be called anyway as we aren't reading/writing to disk, so it's
-                // ok not to use a shared one.
-                BlockingSpawner::new(1),
-                connector,
-                client_name_and_version,
-            )
-            .instrument(debug_span!("read_metainfo_from_peer", ?addr)))
-            .await
-            .map_err(anyhow::Error::from)
-            .and_then(|r| r)
-            .with_context(|| format!("error reading metainfo from {addr}"));
+            let mut ret = read_info(addr, Retry::Defer).await;
             drop(token);
-            ret
+            // The semaphore serves waiters in order, so untried peers go before this retry.
+            if let Err(e) = &ret
+                && let Some(&crate::Error::RetryDeferred(encrypted)) = e.downcast_ref()
+            {
+                let _token = semaphore.acquire().await?;
+                ret = read_info(addr, Retry::Only(encrypted)).await;
+            }
+            ret.with_context(|| format!("error reading metainfo from {addr}"))
         }
     };
 
