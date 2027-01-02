@@ -451,10 +451,16 @@ fn unsolicited_metadata_from_peer_is_rejected() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let peer = std::thread::spawn(move || {
+        // This peer only speaks plaintext, so it drops the encrypted attempt.
         let (mut s, _) = listener.accept().unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut hs = [0u8; 68];
         s.read_exact(&mut hs).unwrap();
+        assert_ne!(&hs[..20], BT_HEADER);
+        drop(s);
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.read_exact(&mut hs).unwrap();
+        assert_eq!(&hs[..20], BT_HEADER);
         hs[48..].fill(b'x');
         s.write_all(&hs).unwrap();
         let mut msg = vec![20, 3];
@@ -537,4 +543,179 @@ fn downloads_selected_file_from_magnet() {
     assert_eq!(files.iter().filter(|f| f.selected && f.complete).count(), 1);
     engine.shutdown();
     rt.block_on(seeder.stop());
+}
+
+const BT_HEADER: &[u8] = b"\x13BitTorrent protocol";
+
+fn local_session(
+    rt: &Runtime,
+    dir: PathBuf,
+    mode: ListenerMode,
+    proxy_url: Option<String>,
+) -> Arc<Session> {
+    let opts = SessionOptions {
+        dht: None,
+        disable_local_service_discovery: true,
+        disable_trackers: true,
+        ipv4_only: true,
+        listen: Some(ListenerOptions {
+            mode,
+            listen_addr: "127.0.0.1:0".parse().unwrap(),
+            ipv4_only: true,
+            ..Default::default()
+        }),
+        connect: Some(ConnectionOptions {
+            enable_tcp: mode.tcp_enabled(),
+            proxy_url,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    rt.block_on(Session::new_with_opts(dir, opts)).unwrap()
+}
+
+fn seed_file(rt: &Runtime, seeder: &Arc<Session>, dir: &Path, data: &[u8]) -> (Id20, Vec<u8>) {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("data.bin");
+    std::fs::write(&path, data).unwrap();
+    let opts = librqbit::CreateTorrentOptions {
+        piece_length: Some(65536),
+        ..Default::default()
+    };
+    let (created, _) = rt
+        .block_on(seeder.create_and_serve_torrent(&path, opts))
+        .unwrap();
+    (created.info_hash(), created.as_bytes().unwrap().to_vec())
+}
+
+fn fetch_from(rt: &Runtime, session: &Arc<Session>, torrent: &[u8], peer: SocketAddr) {
+    let opts = AddTorrentOptions {
+        initial_peers: Some(vec![peer]),
+        overwrite: true,
+        ..Default::default()
+    };
+    rt.block_on(async {
+        let handle = session
+            .add_torrent(AddTorrent::from_bytes(torrent.to_vec()), Some(opts))
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), handle.wait_until_completed())
+            .await
+            .expect("download timed out")
+            .unwrap();
+    });
+}
+
+/// Relays one connection to `target`, optionally speaking SOCKS5 first, and returns the
+/// first bytes the client sent.
+fn relay(target: SocketAddr, socks: bool) -> (SocketAddr, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        if socks {
+            let mut head = [0u8; 2];
+            client.read_exact(&mut head).unwrap();
+            client.read_exact(&mut vec![0; head[1] as usize]).unwrap();
+            client.write_all(&[5, 0]).unwrap();
+            client.read_exact(&mut [0u8; 10]).unwrap();
+            client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+        }
+        let mut first = vec![0u8; 20];
+        client.read_exact(&mut first).unwrap();
+        let mut server = std::net::TcpStream::connect(target).unwrap();
+        server.write_all(&first).unwrap();
+        tx.send(first).unwrap();
+        let (mut c2, mut s2) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+        std::thread::spawn(move || std::io::copy(&mut s2, &mut c2));
+        let _ = std::io::copy(&mut client, &mut server);
+    });
+    (addr, rx)
+}
+
+#[test]
+fn encrypted_transfers_work_over_every_transport() {
+    let rt = Runtime::new().unwrap();
+    let data: Vec<u8> = (0..1_000_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    for (name, mode) in [
+        ("tcp", ListenerMode::TcpOnly),
+        ("socks", ListenerMode::TcpOnly),
+        ("utp", ListenerMode::UtpOnly),
+    ] {
+        let dir = TempDir::new(name);
+        let seeder = local_session(&rt, dir.0.join("seed"), mode, None);
+        let (id, torrent) = seed_file(&rt, &seeder, &dir.0.join("seed"), &data);
+        let addr = seeder.listen_addr().unwrap();
+
+        let (peer, proxy, wire) = match name {
+            "tcp" => {
+                let (relay, wire) = relay(addr, false);
+                (relay, None, Some(wire))
+            }
+            "socks" => {
+                let (relay, wire) = relay(addr, true);
+                (addr, Some(format!("socks5://{relay}")), Some(wire))
+            }
+            _ => (addr, None, None),
+        };
+        let client = local_session(&rt, dir.0.join("dl"), mode, proxy);
+        fetch_from(&rt, &client, &torrent, peer);
+        assert!(std::fs::read(dir.0.join("dl/data.bin")).unwrap() == data);
+        if let Some(wire) = wire {
+            assert_ne!(wire.recv().unwrap(), BT_HEADER, "{name} was not encrypted");
+        }
+
+        if name == "tcp" {
+            // Peers without encryption can still connect.
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut hs = BT_HEADER.to_vec();
+            hs.extend([0u8; 8]);
+            hs.extend(id.0);
+            hs.extend([b'x'; 20]);
+            s.write_all(&hs).unwrap();
+            s.read_exact(&mut hs).unwrap();
+            assert_eq!(&hs[28..48], id.0);
+        }
+        rt.block_on(client.stop());
+        rt.block_on(seeder.stop());
+    }
+}
+
+/// Manual check against another client. Set KITE_INTEROP_DIR to a folder holding
+/// `seed/data.bin` and `data.torrent`. With KITE_INTEROP_PEER set, downloads from that
+/// peer; otherwise seeds and writes the listen address to `addr`.
+#[test]
+#[ignore]
+fn interop_with_external_client() {
+    let dir = PathBuf::from(std::env::var("KITE_INTEROP_DIR").unwrap());
+    let mode = if std::env::var("KITE_INTEROP_UTP").is_ok() {
+        ListenerMode::UtpOnly
+    } else {
+        ListenerMode::TcpOnly
+    };
+    let rt = Runtime::new().unwrap();
+    let torrent = std::fs::read(dir.join("data.torrent")).unwrap();
+    let data = std::fs::read(dir.join("seed/data.bin")).unwrap();
+    if let Ok(peer) = std::env::var("KITE_INTEROP_PEER") {
+        let client = local_session(&rt, dir.join("dl"), mode, None);
+        fetch_from(&rt, &client, &torrent, peer.parse().unwrap());
+        assert!(std::fs::read(dir.join("dl/data.bin")).unwrap() == data);
+    } else {
+        let seeder = local_session(&rt, dir.join("seed"), mode, None);
+        let opts = AddTorrentOptions {
+            overwrite: true,
+            ..Default::default()
+        };
+        rt.block_on(seeder.add_torrent(AddTorrent::from_bytes(torrent), Some(opts)))
+            .unwrap();
+        std::fs::write(dir.join("addr"), seeder.listen_addr().unwrap().to_string()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !dir.join("done").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }

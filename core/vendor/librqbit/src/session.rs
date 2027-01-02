@@ -964,7 +964,7 @@ impl Session {
         self: Arc<Self>,
         addr: SocketAddr,
         kind: ConnectionKind,
-        mut reader: BoxAsyncReadVectored,
+        reader: BoxAsyncReadVectored,
         writer: BoxAsyncWrite,
     ) -> anyhow::Result<(Arc<TorrentStateLive>, CheckedIncomingConnection)> {
         let rwtimeout = self
@@ -988,12 +988,33 @@ impl Session {
             bail!("Incoming ip {incoming_ip} is not in allowlist");
         }
 
+        // KiteTorrent patch: accept encrypted handshakes too.
+        let info_hashes = self
+            .db
+            .read()
+            .torrents
+            .values()
+            .map(|t| t.info_hash())
+            .collect();
+        // Unknown bytes are no longer rejected at once, so bound the wait.
+        let (mut reader, writer, encrypted_info_hash) = tokio::time::timeout(
+            rwtimeout.min(Duration::from_secs(20)),
+            crate::mse::accept(reader, writer, info_hashes),
+        )
+        .await
+        .context("timed out reading handshake")?
+        .context("error reading handshake")?;
+
         let mut read_buf = ReadBuf::new();
         let h = read_buf
             .read_handshake(&mut reader, rwtimeout)
             .await
             .context("error reading handshake")?;
         trace!("received handshake from {addr}: {:?}", h);
+
+        if encrypted_info_hash.is_some_and(|i| i != h.info_hash) {
+            bail!("info hash differs from the one used for encryption");
+        }
 
         if h.peer_id == self.peer_id {
             bail!("seems like we are connecting to ourselves, ignoring");

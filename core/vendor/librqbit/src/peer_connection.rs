@@ -1,3 +1,4 @@
+// Modified for KiteTorrent; see core/vendor/README.md.
 use std::{
     net::SocketAddr,
     sync::Arc,
@@ -224,28 +225,51 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .unwrap_or_else(|| Duration::from_secs(10));
 
         let now = Instant::now();
-        let (ckind, mut read, mut write) = with_timeout(
+        let (ckind, read, write) = with_timeout(
             "connecting",
             connect_timeout,
             self.connector.connect(self.addr),
         )
         .await?;
 
+        let mut handshake = [0u8; 68];
+        Handshake::new(self.info_hash, self.peer_id).serialize_unchecked_len(&mut handshake);
+        let handshake = &handshake[..];
+
+        // KiteTorrent patch: prefer encryption; peers that don't speak it get a second,
+        // plaintext connection. The read timeout can be minutes, too long to wait here.
+        let encrypted = tokio::time::timeout(
+            connect_timeout.min(rwtimeout),
+            crate::mse::initiate(read, write, self.info_hash, handshake),
+        )
+        .await;
+        let (ckind, mut read, mut write) = match encrypted {
+            Ok(Ok((read, write))) => (ckind, read, write),
+            failed => {
+                match failed {
+                    Ok(Err(e)) => trace!("encrypted handshake failed: {e:#}"),
+                    _ => trace!("encrypted handshake timed out"),
+                }
+                let (ckind, read, mut write) = with_timeout(
+                    "connecting",
+                    connect_timeout,
+                    self.connector.connect(self.addr),
+                )
+                .await?;
+                with_timeout(
+                    "writing",
+                    rwtimeout,
+                    write.write_all(handshake).map_err(Error::WriteHandshake),
+                )
+                .await?;
+                (ckind, read, write)
+            }
+        };
+
         async move {
             self.handler.on_connected(now.elapsed());
 
             let mut write_buf = Box::new([0u8; MAX_MSG_LEN]);
-            let handshake = Handshake::new(self.info_hash, self.peer_id);
-            let hsz = handshake.serialize_unchecked_len(&mut *write_buf);
-            with_timeout(
-                "writing",
-                rwtimeout,
-                write
-                    .write_all(&write_buf[..hsz])
-                    .map_err(Error::WriteHandshake),
-            )
-            .await?;
-
             let mut read_buf = ReadBuf::new();
             let h = read_buf.read_handshake(&mut read, rwtimeout).await?;
             let handshake_supports_extended = h.supports_extended();
