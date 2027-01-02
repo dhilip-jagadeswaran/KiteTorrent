@@ -154,6 +154,10 @@ gradle :app:bundleRelease   # requires android/keystore.properties or RELEASE_* 
 
 Copy `android/keystore.properties.example` to `android/keystore.properties` (gitignored) or supply `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` via environment variables. Release builds stay unsigned unless a real keystore is configured (or `-PallowDebugReleaseSigning=true` is explicitly passed for local testing).
 
+### Publishing a Release
+
+Bump `versionName` and `versionCode` in `android/app/build.gradle.kts` and `version` in `core/Cargo.toml`, optionally add notes in `.github/release-notes/vX.Y.Z.md`, then push a matching tag or start the **Release** workflow manually. [`.github/workflows/release.yml`](.github/workflows/release.yml) tests, builds, signs, and publishes it. It needs the Actions secrets `RELEASE_KEYSTORE_BASE64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD`.
+
 Releases from v0.1.4 onward are signed with a private release key. APKs up to v0.1.3 used a debug key, so users of those builds must uninstall once before installing v0.1.4 or later.
 
 ---
