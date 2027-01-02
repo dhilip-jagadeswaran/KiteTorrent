@@ -1,6 +1,6 @@
 [package]
 name = "kitetorrent_core"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 license = "Apache-2.0"
 description = "Lightweight BitTorrent engine for KiteTorrent Android powered by librqbit and UniFFI"
