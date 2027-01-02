@@ -45,7 +45,8 @@ data class KiteSettings(
     val encryption: EncryptionPreference = EncryptionPreference.AUTO,
     val ipv4Only: Boolean = false,
     val proxyUrl: String = "",
-    val requireVpn: Boolean = false
+    val requireVpn: Boolean = false,
+    val useDeviceFont: Boolean = false
 ) {
     val downloadLimitBps: UInt
         get() = if (downloadLimitMbps <= 0f) 0u else (downloadLimitMbps * 1_000_000f).toUInt()
@@ -74,6 +75,7 @@ object AppSettings {
     private const val KEY_IPV4_ONLY = "ipv4_only"
     private const val KEY_PROXY_URL = "proxy_url"
     private const val KEY_REQUIRE_VPN = "require_vpn"
+    private const val KEY_DEVICE_FONT = "use_device_font"
 
     /** Slider stops in MB/s; the last stop (0) means unlimited. */
     val LIMIT_STEPS = listOf(0.05f, 0.1f, 0.25f, 0.5f, 1f, 2f, 3f, 5f, 10f, 15f, 20f, 30f, 50f, 100f, 0f)
@@ -107,7 +109,8 @@ object AppSettings {
             encryption = encryption,
             ipv4Only = prefs.getBoolean(KEY_IPV4_ONLY, d.ipv4Only),
             proxyUrl = prefs.getString(KEY_PROXY_URL, "") ?: "",
-            requireVpn = prefs.getBoolean(KEY_REQUIRE_VPN, d.requireVpn)
+            requireVpn = prefs.getBoolean(KEY_REQUIRE_VPN, d.requireVpn),
+            useDeviceFont = prefs.getBoolean(KEY_DEVICE_FONT, d.useDeviceFont)
         )
         _state.value = loaded
         return loaded
@@ -137,6 +140,7 @@ object AppSettings {
             .putBoolean(KEY_IPV4_ONLY, next.ipv4Only)
             .putString(KEY_PROXY_URL, next.proxyUrl.trim())
             .putBoolean(KEY_REQUIRE_VPN, next.requireVpn)
+            .putBoolean(KEY_DEVICE_FONT, next.useDeviceFont)
             .apply()
         return next
     }

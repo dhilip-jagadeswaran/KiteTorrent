@@ -156,7 +156,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by AppSettings.state.collectAsState()
-            KiteTorrentTheme(mode = settings.themeMode) {
+            KiteTorrentTheme(mode = settings.themeMode, useDeviceFont = settings.useDeviceFont) {
                 val p = KiteTheme.palette
                 val view = LocalView.current
                 SideEffect {

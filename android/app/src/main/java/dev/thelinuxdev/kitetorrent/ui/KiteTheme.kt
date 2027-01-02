@@ -46,86 +46,89 @@ object KiteFonts {
     )
 }
 
-private val KiteTypography = Typography(
+private val KiteTypography = kiteTypography(KiteFonts.Headline, KiteFonts.Body)
+private val DeviceTypography = kiteTypography(FontFamily.Default, FontFamily.Default)
+
+private fun kiteTypography(headline: FontFamily, body: FontFamily) = Typography(
     headlineLarge = TextStyle(
-        fontFamily = KiteFonts.Headline,
+        fontFamily = headline,
         fontWeight = FontWeight.Bold,
         fontSize = 28.sp,
         lineHeight = 34.sp,
         letterSpacing = (-0.3).sp
     ),
     headlineMedium = TextStyle(
-        fontFamily = KiteFonts.Headline,
+        fontFamily = headline,
         fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
         lineHeight = 28.sp,
         letterSpacing = (-0.2).sp
     ),
     headlineSmall = TextStyle(
-        fontFamily = KiteFonts.Headline,
+        fontFamily = headline,
         fontWeight = FontWeight.Bold,
         fontSize = 26.sp,
         lineHeight = 32.sp,
         letterSpacing = (-0.3).sp
     ),
     titleLarge = TextStyle(
-        fontFamily = KiteFonts.Headline,
+        fontFamily = headline,
         fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
         lineHeight = 28.sp,
         letterSpacing = (-0.2).sp
     ),
     titleMedium = TextStyle(
-        fontFamily = KiteFonts.Headline,
+        fontFamily = headline,
         fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp,
         lineHeight = 24.sp,
         letterSpacing = (-0.1).sp
     ),
     titleSmall = TextStyle(
-        fontFamily = KiteFonts.Body,
+        fontFamily = body,
         fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.sp
     ),
     bodyLarge = TextStyle(
-        fontFamily = KiteFonts.Body,
+        fontFamily = body,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 22.sp,
         letterSpacing = 0.sp
     ),
     bodyMedium = TextStyle(
-        fontFamily = KiteFonts.Body,
+        fontFamily = body,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.sp
     ),
     bodySmall = TextStyle(
-        fontFamily = KiteFonts.Body,
+        fontFamily = body,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
         letterSpacing = 0.1.sp
     ),
     labelLarge = TextStyle(
-        fontFamily = KiteFonts.Body,
+        fontFamily = body,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.1.sp
     ),
     labelMedium = TextStyle(
-        fontFamily = KiteFonts.Body,
+        fontFamily = body,
         fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
         lineHeight = 16.sp,
         letterSpacing = 0.2.sp
     ),
     labelSmall = TextStyle(
-        fontFamily = KiteFonts.Body,
+        fontFamily = body,
         fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
         lineHeight = 14.sp,
@@ -292,6 +295,7 @@ private fun KitePalette.toColorScheme(): ColorScheme = if (isDark) {
 @Composable
 fun KiteTorrentTheme(
     mode: ThemeMode,
+    useDeviceFont: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -304,7 +308,7 @@ fun KiteTorrentTheme(
     CompositionLocalProvider(LocalKitePalette provides palette) {
         MaterialTheme(
             colorScheme = palette.toColorScheme(),
-            typography = KiteTypography,
+            typography = if (useDeviceFont) DeviceTypography else KiteTypography,
             content = content
         )
     }

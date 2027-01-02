@@ -2,6 +2,7 @@ package dev.thelinuxdev.kitetorrent
 
 import dev.thelinuxdev.kitetorrent.data.AppSettings
 import dev.thelinuxdev.kitetorrent.data.FileExporter
+import dev.thelinuxdev.kitetorrent.data.KiteSettings
 import dev.thelinuxdev.kitetorrent.service.Scheduler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,5 +57,10 @@ class CoreLogicTest {
         assertEquals(0f, AppSettings.LIMIT_STEPS.last())
         assertEquals(0, AppSettings.limitStepIndex(0.05f))
         assertEquals("50 KB/s", AppSettings.formatLimit(0.05f))
+    }
+
+    @Test
+    fun deviceFontDefaultsToOff() {
+        assertFalse(KiteSettings().useDeviceFont)
     }
 }

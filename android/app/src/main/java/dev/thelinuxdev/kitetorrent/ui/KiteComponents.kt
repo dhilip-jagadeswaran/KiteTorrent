@@ -1196,6 +1196,13 @@ fun SettingsScreen(
                     }
                 }
             }
+            HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 12.dp))
+            PrefSwitchRow(
+                title = "Use device font",
+                subtitle = "Follow the font chosen in your device settings.",
+                checked = settings.useDeviceFont,
+                onCheckedChange = { v -> onUpdate { it.copy(useDeviceFont = v) } }
+            )
         }
 
         // 2. Storage & Auto-save
