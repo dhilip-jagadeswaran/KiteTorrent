@@ -28,9 +28,9 @@ KiteTorrent replaces the entire stack with a **pure-Rust engine (`librqbit` + `t
 |---|---|
 | **`Permission denied, code 13` (`EACCES`)** | Downloads with direct POSIX random-access I/O inside `getExternalFilesDir()` and exports finished files via `1 MB`-buffered `MediaStore` to `Downloads/KiteTorrent/`. **Zero `MANAGE_EXTERNAL_STORAGE`.** |
 | **Ghost background battery drain** | After a 5s idle grace window, the Rust `Tokio` runtime, `WifiLock`, `WakeLock`, and Foreground Service shut down to **`0` services and `0` locks**. |
-| **Android 15/16 `dataSync` 6-hour ANR** | Implements `Service.onTimeout()` off the main thread to flush state cleanly and pause before Android kills the process. |
+| **Android 15/16 `dataSync` 6-hour ANR** | `Service.onTimeout()` stops the service at once, shuts the engine down in the background, and posts a notification to resume. |
 | **C++ parser CVEs & JNI bloat** | Pure-Rust BitTorrent wire/bencode parsing + `rustls` (zero OpenSSL), 16 KB page-size aligned for Android 15+. |
-| **Drive-by links & proxy leaks** | External `magnet:` / `.torrent` intents require explicit confirmation; enabling `socks5://` disables DHT, LSD, UPnP, inbound ports, and UDP trackers. |
+| **Drive-by links & proxy leaks** | External `magnet:` / `.torrent` intents require explicit confirmation; enabling a SOCKS5 proxy disables DHT, LSD, UPnP, inbound ports, and all UDP trackers. |
 | **Silent `0 B/s · 0 peers`** | Live plain-English diagnostics for DHT bootstrap, tracker state, disk full, Wi-Fi-only, and low-battery auto-pause. |
 
 ---
@@ -50,6 +50,8 @@ Measured on a **Samsung Galaxy Tab A9+ (`SM_X216B`, `arm64-v8a`, Android 16)** d
 | **Early download ramp**\* | `675 KB/s` (`11/200` peers @ 20s) | **`21.5 MB/s`** (`87` peers @ 8s) | Single-run snapshot |
 | **`6.35 GB` Ubuntu ISO** | Stopped after snapshot | **100% (~6 min)** | Verified on disk |
 | **`MANAGE_EXTERNAL_STORAGE`** | Required outside `Downloads/` | **None** | Zero storage permissions |
+
+> These figures were measured with the earlier defaults (250 peers per torrent, unlimited concurrent downloads). The defaults are now 100 peers and 3 concurrent downloads, and both can be raised in Settings.
 
 > \* *Honesty note:* The `21.5 MB/s` vs `675 KB/s` ramp is a single-run snapshot (swarm/peer warmup varies across runs). Peak sustained speed on clean Wi-Fi is network/protocol-bound; KiteTorrent's structural advantage is **half the active RAM, half the APK size, 3× faster launch, zero `EACCES`, and zero idle battery drain**.
 
@@ -71,11 +73,11 @@ adb shell dumpsys power | awk '/^Wake Locks: size=/,/^Suspend Blockers:/'
 │  Kotlin + Jetpack Compose (Phone & Tablet adaptive UI)   │
 │  • Downloads · Live Inspector · Library · Settings       │
 └───────────────────────────┬──────────────────────────────┘
-                            │ Explicit Intents + StateFlow (1 Hz)
+                            │ Direct calls + StateFlow (1 Hz)
 ┌───────────────────────────▼──────────────────────────────┐
-│  TorrentForegroundService (dataSync + onTimeout())       │
+│  Transfers + TorrentForegroundService (dataSync)         │
 │  • 5s idle grace -> 0 services / 0 locks when idle       │
-│  • Wi-Fi only & <=15% low-battery auto-pause             │
+│  • Queue, Wi-Fi only, low-battery and VPN rules          │
 └───────────────────────────┬──────────────────────────────┘
                             │ UniFFI 0.33.0 (coarse snapshots)
 ┌───────────────────────────▼──────────────────────────────┐
@@ -91,17 +93,21 @@ adb shell dumpsys power | awk '/^Wake Locks: size=/,/^Suspend Blockers:/'
 
 - **Zero ads, zero analytics, zero telemetry.**
 - **ELF binary hardening:** Full RELRO (`GNU_RELRO` + `BIND_NOW`), NX stack, stripped symbols, **16 KB page-size alignment** (`0x4000`) on every `.so` for Android 15/16.
-- **Intent & storage safety:** External `magnet:` / `content://` intents require user confirmation; `file://` BROWSABLE intents blocked; canonical path-containment + filename sanitization in `FileExporter.kt`; `allowBackup="false"` and `data_extraction_rules.xml` exclude all domains.
-- **SOCKS5 proxy isolation:** When a `socks5://` proxy is set, DHT, LSD, UPnP, inbound listeners, and default UDP trackers are disabled to prevent IP leaks.
-- **Automated CI:** GitHub Actions runs `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `cargo audit`.
+- **Intent & storage safety:** External `magnet:` / `content://` intents are validated first and require confirmation showing the info hash and, when known, the size; `file://` BROWSABLE intents blocked; canonical path-containment + filename sanitization in `FileExporter.kt`; `allowBackup="false"` and `data_extraction_rules.xml` exclude all domains.
+- **SOCKS5 proxy isolation:** When a `socks5://` or `socks5h://` proxy is set, DNS goes through the proxy, and DHT, LSD, UPnP, inbound listeners, and all UDP trackers are disabled to prevent IP leaks.
+- **VPN kill switch:** The optional "Require VPN" setting binds all traffic to the VPN and stops transfers when it drops.
+- **Private torrents:** The optional extra public trackers are never added to private torrents.
+- **Untrusted input:** Torrent metadata is validated before use, trackers and peers on loopback or private addresses are refused, and tracker responses are size- and time-limited. See [`core/vendor/README.md`](core/vendor/README.md).
+- **Quiet when idle:** Opening the app starts no DHT, UPnP, or listening port until something downloads. Local discovery is off by default.
+- **Automated CI:** GitHub Actions runs `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo audit`, and the Android unit tests and build.
 
 ---
 
 ## Engine Notes (Honest Scope)
 
-Powered by **`librqbit 9.1.0`** + **`rustls`** + **`rustls-platform-verifier`**:
-- **Supported:** `TCP + µTP`, DHT (persistent), PeX (`ut_pex`), LSD, UPnP, fastresume, live runtime download/upload rate limits, selective file download, IPv4-only mode, `socks5://` proxy.
-- **Not yet in `librqbit 9.1.0`:** MSE/PE peer protocol obfuscation, NAT-PMP/PCP, WebSeeds (BEP 19).
+Powered by a patched **`librqbit 9.1.0`** + **`rustls`** + **`rustls-platform-verifier`**:
+- **Supported:** `TCP + µTP`, DHT (persistent), PeX (`ut_pex`), LSD, UPnP, fastresume, live runtime download/upload rate limits, selective file download, IPv4-only mode, `socks5://` and `socks5h://` proxy, download queue, seeding limits (2 hours or ratio 2).
+- **Not yet in `librqbit 9.1.0`:** MSE/PE peer protocol obfuscation, NAT-PMP/PCP, WebSeeds (BEP 19), BitTorrent v2-only torrents. Uploading during a download can be limited to 50 KB/s but not turned off.
 
 ---
 
@@ -109,8 +115,9 @@ Powered by **`librqbit 9.1.0`** + **`rustls`** + **`rustls-platform-verifier`**:
 
 ```text
 KiteTorrent/
-├── .github/workflows/ci.yml    # Clippy (-D warnings), unit tests, cargo audit
+├── .github/workflows/ci.yml    # Clippy (-D warnings), unit tests, cargo audit, Android build
 ├── core/                       # Pure Rust engine (librqbit + tokio + rustls + uniffi)
+│   └── vendor/                 # Patched librqbit crates
 ├── android/                    # Native Kotlin + Jetpack Compose app (minSdk 29, targetSdk 35)
 ├── scripts/
 │   └── build-android-core.sh   # cargo-ndk (16 KB aligned) + uniffi-bindgen generator
@@ -139,13 +146,15 @@ cd .. && ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/27.2.12479018" ./scripts/build-
 
 # 3. Build Android APK / Play Store AAB
 cd android
-gradle :app:assembleDebug
+gradle :app:testDebugUnitTest :app:assembleDebug
 gradle :app:bundleRelease   # requires android/keystore.properties or RELEASE_* env vars
 ```
 
 ### Release Signing
 
 Copy `android/keystore.properties.example` to `android/keystore.properties` (gitignored) or supply `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` via environment variables. Release builds stay unsigned unless a real keystore is configured (or `-PallowDebugReleaseSigning=true` is explicitly passed for local testing).
+
+Releases from v0.1.4 onward are signed with a private release key. APKs up to v0.1.3 used a debug key, so users of those builds must uninstall once before installing v0.1.4 or later.
 
 ---
 

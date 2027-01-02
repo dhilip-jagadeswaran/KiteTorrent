@@ -5,12 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,6 +47,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -58,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,11 +86,14 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.lifecycleScope
 import dev.thelinuxdev.kitetorrent.data.AppSettings
 import dev.thelinuxdev.kitetorrent.data.FileExporter
 import dev.thelinuxdev.kitetorrent.data.ThemeMode
-import dev.thelinuxdev.kitetorrent.service.TorrentForegroundService
+import dev.thelinuxdev.kitetorrent.service.Imports
+import dev.thelinuxdev.kitetorrent.service.Transfers
+import dev.thelinuxdev.kitetorrent.service.isActive
+import dev.thelinuxdev.kitetorrent.service.isFinished
+import dev.thelinuxdev.kitetorrent.service.userMessage
 import dev.thelinuxdev.kitetorrent.ui.AddTorrentSheet
 import dev.thelinuxdev.kitetorrent.ui.DownloadArrowIcon
 import dev.thelinuxdev.kitetorrent.ui.DownloadCard
@@ -106,13 +113,13 @@ import dev.thelinuxdev.kitetorrent.ui.SettingsScreen
 import dev.thelinuxdev.kitetorrent.ui.SortGlyph
 import dev.thelinuxdev.kitetorrent.ui.StatsPanelGlyph
 import dev.thelinuxdev.kitetorrent.ui.SunIcon
-import java.io.ByteArrayOutputStream
+import dev.thelinuxdev.kitetorrent.ui.a11y
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.kitetorrent_core.TorrentSnapshot
-import uniffi.kitetorrent_core.TorrentState
+import uniffi.kitetorrent_core.inspectMagnet
 
 private enum class AppTab(val label: String) {
     DOWNLOADS("Downloads"),
@@ -121,7 +128,7 @@ private enum class AppTab(val label: String) {
 }
 
 private enum class SortOrder(val label: String) {
-    SPEED("Speed"),
+    ACTIVE("Active first"),
     PROGRESS("Progress"),
     NAME("Name"),
     SIZE("Size")
@@ -140,20 +147,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AppSettings.load(this)
-        requestNotificationsIfNeeded()
-        handleIncomingIntent(intent)
-
-        if (intent?.data == null && TorrentForegroundService.snapshots.value.isEmpty()) {
-            val stateDir = FileExporter.getStateDir(this)
-            if (stateDir.listFiles()?.isNotEmpty() == true) {
-                TorrentForegroundService.sendAction(
-                    this,
-                    Intent(this, TorrentForegroundService::class.java).apply {
-                        action = TorrentForegroundService.ACTION_HYDRATE
-                    }
-                )
-            }
+        Transfers.init(this)
+        // A recreated Activity gets the original intent again; handle it only once.
+        if (savedInstanceState == null) {
+            requestNotificationsIfNeeded()
+            handleIncomingIntent(intent)
         }
 
         setContent {
@@ -176,6 +174,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        Transfers.uiVisible = true
+        Transfers.hydrate(this)
+    }
+
+    override fun onStop() {
+        Transfers.uiVisible = false
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
@@ -194,29 +203,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        val data = intent?.data ?: return
-        // Clear data so configuration changes never re-prompt for the same external intent.
-        intent.data = null
-        when (data.scheme?.lowercase()) {
-            "magnet" -> {
-                pendingExternalIntent.value = PendingExternalDownload.Magnet(data.toString())
-            }
-
-            "content" -> {
-                pendingExternalIntent.value = PendingExternalDownload.TorrentUri(data)
-            }
-        }
-    }
-
-    companion object {
-        internal val pendingExternalIntent = kotlinx.coroutines.flow.MutableStateFlow<PendingExternalDownload?>(null)
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        intent.data?.let { Imports.open(this, it) }
     }
 }
 
-internal sealed interface PendingExternalDownload {
-    data class Magnet(val uri: String) : PendingExternalDownload
-    data class TorrentUri(val uri: Uri) : PendingExternalDownload
-}
+private val TORRENT_TYPES = arrayOf("application/x-bittorrent", "application/octet-stream", "*/*")
+private const val MAX_INPUT_CHARS = 32 * 1024
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -225,29 +218,29 @@ fun KiteTorrentApp() {
     val scope = rememberCoroutineScope()
     val p = KiteTheme.palette
 
-    val snapshots by TorrentForegroundService.snapshots.collectAsState()
-    val speedHistory by TorrentForegroundService.speedHistory.collectAsState()
+    val snapshots by Transfers.snapshots.collectAsState()
+    val queue by Transfers.queue.collectAsState()
+    val speedHistory by Transfers.speedHistory.collectAsState()
     val exports by FileExporter.exports.collectAsState()
-    val fileLists by TorrentForegroundService.fileLists.collectAsState()
+    val fileLists by Transfers.fileLists.collectAsState()
     val settings by AppSettings.state.collectAsState()
-    val lastError by TorrentForegroundService.lastError.collectAsState()
-    val pendingExternal by MainActivity.pendingExternalIntent.collectAsState()
+    val lastError by Transfers.message.collectAsState()
+    val pendingExternal by Imports.pending.collectAsState()
 
-    var currentTab by remember { mutableStateOf(AppTab.DOWNLOADS) }
-    var searchQuery by remember { mutableStateOf("") }
-    var sortOrder by remember { mutableStateOf(SortOrder.SPEED) }
-    var selectedId by remember { mutableStateOf<String?>(null) }
-    var inspectorMode by remember { mutableStateOf(InspectorMode.HIDDEN) }
-    var showAddSheet by remember { mutableStateOf(false) }
-    var pendingRemove by remember { mutableStateOf<TorrentSnapshot?>(null) }
-    var magnetInput by remember { mutableStateOf("") }
+    var currentTab by rememberSaveable { mutableStateOf(AppTab.DOWNLOADS) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var sortOrder by rememberSaveable { mutableStateOf(SortOrder.ACTIVE) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var inspectorMode by rememberSaveable { mutableStateOf(InspectorMode.HIDDEN) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingRemoveId by rememberSaveable { mutableStateOf<String?>(null) }
+    var magnetInput by rememberSaveable { mutableStateOf("") }
+    var magnetError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val torrentFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            scope.launch { importTorrentUri(context, uri) }
-        }
+        if (uri != null) Imports.open(context, uri)
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -266,12 +259,19 @@ fun KiteTorrentApp() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val downloadItems = remember(snapshots, searchQuery, sortOrder) {
+    val downloadItems = remember(snapshots, searchQuery, sortOrder, queue.wanted) {
         val filtered = if (searchQuery.isBlank()) snapshots else {
             snapshots.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
         }
         when (sortOrder) {
-            SortOrder.SPEED -> filtered.sortedByDescending { it.downloadBps }
+            // Grouped by status so cards don't jump around as speeds change.
+            SortOrder.ACTIVE -> filtered.sortedBy {
+                when {
+                    it.id in queue.wanted -> 0
+                    it.state.isFinished -> 2
+                    else -> 1
+                }
+            }
             SortOrder.PROGRESS -> filtered.sortedByDescending {
                 if (it.totalBytes > 0uL) it.downloadedBytes.toFloat() / it.totalBytes.toFloat() else 0f
             }
@@ -280,85 +280,59 @@ fun KiteTorrentApp() {
         }
     }
 
-    val completedItems = remember(snapshots) {
-        snapshots.filter { it.state is TorrentState.Completed || it.state is TorrentState.Seeding }
-    }
+    val completedItems = remember(snapshots) { snapshots.filter { it.state.isFinished } }
 
     LaunchedEffect(downloadItems) {
-        if (selectedId == null || downloadItems.none { it.id == selectedId }) {
+        if (snapshots.isNotEmpty() && (selectedId == null || downloadItems.none { it.id == selectedId })) {
             selectedId = downloadItems.firstOrNull()?.id
         }
     }
 
     val selectedItem = downloadItems.firstOrNull { it.id == selectedId }
-    val activeCount = snapshots.count {
-        it.state is TorrentState.Downloading ||
-            it.state is TorrentState.Initializing ||
-            it.state is TorrentState.FetchingMetadata ||
-            it.state is TorrentState.Seeding
-    }
+    val activeCount = snapshots.count { it.state.isActive }
     val totalDownBps = snapshots.sumOf { it.downloadBps }
 
-    val sendPause: (String) -> Unit = { id ->
-        TorrentForegroundService.sendAction(
-            context,
-            Intent(context, TorrentForegroundService::class.java).apply {
-                action = TorrentForegroundService.ACTION_PAUSE
-                putExtra(TorrentForegroundService.EXTRA_TORRENT_ID, id)
-            }
-        )
+    // Reload when metadata arrives, a check ends, or the transfer finishes.
+    val inspected = selectedItem?.takeIf { inspectorMode != InspectorMode.HIDDEN && currentTab == AppTab.DOWNLOADS }
+    LaunchedEffect(inspected?.id, inspected?.fileCount, inspected?.checking, inspected?.state?.isFinished) {
+        if (inspected != null && inspected.pendingMagnet == null) Transfers.loadFiles(inspected.id)
     }
-    val sendResume: (String) -> Unit = { id ->
-        TorrentForegroundService.sendAction(
-            context,
-            Intent(context, TorrentForegroundService::class.java).apply {
-                action = TorrentForegroundService.ACTION_RESUME
-                putExtra(TorrentForegroundService.EXTRA_TORRENT_ID, id)
-            }
-        )
-    }
-    val sendLoadFiles: (String) -> Unit = { id ->
-        TorrentForegroundService.sendAction(
-            context,
-            Intent(context, TorrentForegroundService::class.java).apply {
-                action = TorrentForegroundService.ACTION_LIST_FILES
-                putExtra(TorrentForegroundService.EXTRA_TORRENT_ID, id)
-            }
-        )
-    }
-    val handleOpen: (String) -> Unit = { path ->
-        if (!FileExporter.openWithExternalApp(context, File(path))) {
-            Toast.makeText(
-                context,
-                "No app can open this file type — saved in Downloads/KiteTorrent",
-                Toast.LENGTH_SHORT
-            ).show()
+
+    val inspecting = inspected != null
+    BackHandler(enabled = currentTab != AppTab.DOWNLOADS || inspecting || (snapshots.isNotEmpty() && searchQuery.isNotEmpty())) {
+        when {
+            currentTab != AppTab.DOWNLOADS -> currentTab = AppTab.DOWNLOADS
+            inspecting -> inspectorMode = InspectorMode.HIDDEN
+            else -> searchQuery = ""
         }
     }
-    val handleShare: (String) -> Unit = { path ->
-        if (!FileExporter.shareFile(context, File(path))) {
-            Toast.makeText(context, "Unable to share file", Toast.LENGTH_SHORT).show()
+
+    val toast: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    val toggle: (TorrentSnapshot) -> Unit = { item ->
+        if (item.id in queue.wanted) Transfers.pause(item.id) else Transfers.resume(item.id)
+    }
+    val inspect: (TorrentSnapshot) -> Unit = { item ->
+        selectedId = item.id
+        if (inspectorMode == InspectorMode.HIDDEN) inspectorMode = InspectorMode.SPLIT
+    }
+    val handleOpen: (String) -> Unit = { path ->
+        val file = File(path)
+        when {
+            !FileExporter.fileExists(context, file) -> toast("This file is missing from storage")
+            !FileExporter.openWithExternalApp(context, file) -> toast("No app can open this file type")
+        }
+    }
+    val handleShare: (TorrentSnapshot) -> Unit = { item ->
+        scope.launch {
+            val files = Transfers.files(item.id).filter { it.selected }.map { File(it.absolutePath) }
+            when {
+                !FileExporter.shareFiles(context, files) -> toast("Unable to share these files")
+                files.size > 100 -> toast("Sharing the first 100 files. Use Save for the rest.")
+            }
         }
     }
     val handleShowInDownloads: () -> Unit = {
-        if (!FileExporter.openDownloadsFolder(context)) {
-            Toast.makeText(context, "Saved in Downloads/KiteTorrent", Toast.LENGTH_SHORT).show()
-        }
-    }
-    val handleExport: (String, String) -> Unit = { id, path ->
-        val started = FileExporter.startExport(context, id, path) { res ->
-            scope.launch(Dispatchers.Main) {
-                val msg = if (res.isSuccess) {
-                    "Saved to Downloads/KiteTorrent"
-                } else {
-                    "Save failed: ${res.exceptionOrNull()?.message}"
-                }
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            }
-        }
-        if (started) {
-            Toast.makeText(context, "Saving to Downloads/KiteTorrent…", Toast.LENGTH_SHORT).show()
-        }
+        if (!FileExporter.openDownloadsFolder(context)) toast("Saved copies are in Downloads/KiteTorrent")
     }
 
     val toggleQuickTheme: () -> Unit = {
@@ -448,6 +422,7 @@ fun KiteTorrentApp() {
                             actions = {
                                 if (currentTab == AppTab.DOWNLOADS && snapshots.isNotEmpty()) {
                                     IconButton(
+                                        modifier = Modifier.a11y("Toggle details"),
                                         onClick = {
                                             inspectorMode = if (inspectorMode == InspectorMode.HIDDEN) {
                                                 InspectorMode.SPLIT
@@ -461,32 +436,14 @@ fun KiteTorrentApp() {
                                             size = 20.dp
                                         )
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            TorrentForegroundService.sendAction(
-                                                context,
-                                                Intent(context, TorrentForegroundService::class.java).apply {
-                                                    action = TorrentForegroundService.ACTION_PAUSE_ALL
-                                                }
-                                            )
-                                        }
-                                    ) {
+                                    IconButton(onClick = { Transfers.pauseAll() }, modifier = Modifier.a11y("Pause all")) {
                                         PauseIcon(color = p.textSecondary, size = 18.dp)
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            TorrentForegroundService.sendAction(
-                                                context,
-                                                Intent(context, TorrentForegroundService::class.java).apply {
-                                                    action = TorrentForegroundService.ACTION_RESUME_ALL
-                                                }
-                                            )
-                                        }
-                                    ) {
+                                    IconButton(onClick = { Transfers.resumeAll() }, modifier = Modifier.a11y("Resume all")) {
                                         PlayIcon(color = p.primary, size = 18.dp)
                                     }
                                 }
-                                IconButton(onClick = toggleQuickTheme) {
+                                IconButton(onClick = toggleQuickTheme, modifier = Modifier.a11y("Switch theme")) {
                                     if (p.isDark) {
                                         SunIcon(color = p.textSecondary, size = 20.dp)
                                     } else {
@@ -566,12 +523,12 @@ fun KiteTorrentApp() {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = cleanErrorCopy(lastError ?: ""),
+                                    text = lastError ?: "",
                                     color = p.error,
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.weight(1f)
                                 )
-                                TextButton(onClick = { TorrentForegroundService.clearError() }) {
+                                TextButton(onClick = { Transfers.showMessage(null) }) {
                                     Text("Dismiss", color = p.error)
                                 }
                             }
@@ -588,14 +545,17 @@ fun KiteTorrentApp() {
                                     AppSettings.update(context) {
                                         it.copy(downloadLimitMbps = dl, uploadLimitMbps = ul)
                                     }
-                                    TorrentForegroundService.sendLimitsUpdateIfRunning(context)
+                                    Transfers.settingsChanged()
                                     Toast.makeText(
                                         context,
                                         "Limits: ↓ ${AppSettings.formatLimit(dl)} · ↑ ${AppSettings.formatLimit(ul)}",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
-                                onUpdate = { AppSettings.update(context, it) }
+                                onUpdate = {
+                                    AppSettings.update(context, it)
+                                    Transfers.settingsChanged()
+                                }
                             )
                         }
 
@@ -603,11 +563,20 @@ fun KiteTorrentApp() {
                             LibraryScreen(
                                 items = completedItems,
                                 exports = exports,
-                                onOpen = handleOpen,
+                                onOpen = { item ->
+                                    val path = item.primaryFilePath
+                                    if (item.fileCount > 1u || path == null) {
+                                        searchQuery = ""
+                                        currentTab = AppTab.DOWNLOADS
+                                        inspect(item)
+                                    } else {
+                                        handleOpen(path)
+                                    }
+                                },
                                 onShare = handleShare,
                                 onShowInDownloads = handleShowInDownloads,
-                                onSave = { item, path -> handleExport(item.id, path) },
-                                onRemove = { pendingRemove = it }
+                                onSave = { Transfers.export(it.id) },
+                                onRemove = { pendingRemoveId = it.id }
                             )
                         }
 
@@ -615,11 +584,7 @@ fun KiteTorrentApp() {
                             if (snapshots.isEmpty()) {
                                 EmptyFirstRunView(
                                     onPasteMagnet = { showAddSheet = true },
-                                    onImportFile = {
-                                        torrentFilePicker.launch(
-                                            arrayOf("application/x-bittorrent", "application/octet-stream", "*/*")
-                                        )
-                                    }
+                                    onImportFile = { torrentFilePicker.launch(TORRENT_TYPES) }
                                 )
                             } else {
                                 // Exact Stitch Search + inline Sort pill bar
@@ -651,7 +616,7 @@ fun KiteTorrentApp() {
                                                 singleLine = true,
                                                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = p.textPrimary),
                                                 cursorBrush = SolidColor(p.primary),
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = Modifier.fillMaxWidth().a11y("Search downloads")
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -716,6 +681,50 @@ fun KiteTorrentApp() {
                                     )
                                 }
 
+                                val card: @Composable (TorrentSnapshot) -> Unit = { item ->
+                                    DownloadCard(
+                                        item = item,
+                                        selected = isWide && inspectorMode != InspectorMode.HIDDEN && item.id == selectedId,
+                                        exportState = exports[item.id],
+                                        wanted = item.id in queue.wanted,
+                                        statusLabel = queue.labels[item.id],
+                                        onClick = { inspect(item) },
+                                        onTogglePauseResume = { toggle(item) },
+                                        onRemove = { pendingRemoveId = item.id }
+                                    )
+                                }
+                                val inspector: @Composable (Modifier) -> Unit = { modifier ->
+                                    val id = selectedItem?.id
+                                    InspectorPane(
+                                        item = selectedItem,
+                                        exportState = id?.let { exports[it] },
+                                        speedHistory = id?.let { speedHistory[it] }.orEmpty(),
+                                        files = id?.let { fileLists[it] }.orEmpty(),
+                                        wanted = id in queue.wanted,
+                                        statusLabel = id?.let { queue.labels[it] },
+                                        expanded = isWide && inspectorMode == InspectorMode.EXPANDED,
+                                        onToggleExpand = if (!isWide) null else {
+                                            {
+                                                inspectorMode = if (inspectorMode == InspectorMode.EXPANDED) {
+                                                    InspectorMode.SPLIT
+                                                } else {
+                                                    InspectorMode.EXPANDED
+                                                }
+                                            }
+                                        },
+                                        onClose = { inspectorMode = InspectorMode.HIDDEN },
+                                        onPause = { id?.let { Transfers.pause(it) } },
+                                        onResume = { id?.let { Transfers.resume(it) } },
+                                        onOpen = handleOpen,
+                                        onShare = { selectedItem?.let(handleShare) },
+                                        onExport = { id?.let { Transfers.export(it) } },
+                                        onLoadFiles = { id?.let { Transfers.loadFiles(it) } },
+                                        onSelectFiles = { picked -> id?.let { Transfers.selectFiles(it, picked) } },
+                                        onRemove = { pendingRemoveId = id },
+                                        modifier = modifier
+                                    )
+                                }
+
                                 if (isWide) {
                                     Row(
                                         modifier = Modifier
@@ -730,54 +739,13 @@ fun KiteTorrentApp() {
                                                     .fillMaxHeight(),
                                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
-                                                items(downloadItems, key = { it.id }) { item ->
-                                                    DownloadCard(
-                                                        item = item,
-                                                        selected = inspectorMode != InspectorMode.HIDDEN && item.id == selectedId,
-                                                        exportState = exports[item.id],
-                                                        onClick = {
-                                                            selectedId = item.id
-                                                            if (inspectorMode == InspectorMode.HIDDEN) {
-                                                                inspectorMode = InspectorMode.SPLIT
-                                                            }
-                                                            sendLoadFiles(item.id)
-                                                        },
-                                                        onTogglePauseResume = {
-                                                            if (item.state is TorrentState.Paused || item.state is TorrentState.Error) {
-                                                                sendResume(item.id)
-                                                            } else {
-                                                                sendPause(item.id)
-                                                            }
-                                                        },
-                                                        onRemove = { pendingRemove = item }
-                                                    )
-                                                }
+                                                items(downloadItems, key = { it.id }) { card(it) }
                                                 item { Spacer(modifier = Modifier.height(80.dp)) }
                                             }
                                         }
                                         if (inspectorMode != InspectorMode.HIDDEN) {
-                                            InspectorPane(
-                                                item = selectedItem,
-                                                exportState = selectedItem?.let { exports[it.id] },
-                                                speedHistory = speedHistory,
-                                                files = selectedItem?.let { fileLists[it.id] }.orEmpty(),
-                                                expanded = inspectorMode == InspectorMode.EXPANDED,
-                                                onToggleExpand = {
-                                                    inspectorMode = if (inspectorMode == InspectorMode.EXPANDED) {
-                                                        InspectorMode.SPLIT
-                                                    } else {
-                                                        InspectorMode.EXPANDED
-                                                    }
-                                                },
-                                                onClose = { inspectorMode = InspectorMode.HIDDEN },
-                                                onPause = { selectedItem?.let { sendPause(it.id) } },
-                                                onResume = { selectedItem?.let { sendResume(it.id) } },
-                                                onOpen = handleOpen,
-                                                onShare = handleShare,
-                                                onExport = { path -> selectedItem?.let { handleExport(it.id, path) } },
-                                                onLoadFiles = { selectedItem?.let { sendLoadFiles(it.id) } },
-                                                onRemove = { pendingRemove = selectedItem },
-                                                modifier = Modifier
+                                            inspector(
+                                                Modifier
                                                     .weight(if (inspectorMode == InspectorMode.EXPANDED) 1f else 0.56f)
                                                     .fillMaxHeight()
                                             )
@@ -790,48 +758,19 @@ fun KiteTorrentApp() {
                                             .padding(horizontal = 16.dp, vertical = 6.dp),
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        items(downloadItems, key = { it.id }) { item ->
-                                            DownloadCard(
-                                                item = item,
-                                                selected = false,
-                                                exportState = exports[item.id],
-                                                onClick = {
-                                                    selectedId = item.id
-                                                    inspectorMode = InspectorMode.SPLIT
-                                                    sendLoadFiles(item.id)
-                                                },
-                                                onTogglePauseResume = {
-                                                    if (item.state is TorrentState.Paused || item.state is TorrentState.Error) {
-                                                        sendResume(item.id)
-                                                    } else {
-                                                        sendPause(item.id)
-                                                    }
-                                                },
-                                                onRemove = { pendingRemove = item }
-                                            )
-                                        }
-                                        if (selectedItem != null && inspectorMode != InspectorMode.HIDDEN) {
-                                            item {
-                                                InspectorPane(
-                                                    item = selectedItem,
-                                                    exportState = exports[selectedItem.id],
-                                                    speedHistory = speedHistory,
-                                                    files = fileLists[selectedItem.id].orEmpty(),
-                                                    expanded = false,
-                                                    onToggleExpand = null,
-                                                    onClose = { inspectorMode = InspectorMode.HIDDEN },
-                                                    onPause = { sendPause(selectedItem.id) },
-                                                    onResume = { sendResume(selectedItem.id) },
-                                                    onOpen = handleOpen,
-                                                    onShare = handleShare,
-                                                    onExport = { path -> handleExport(selectedItem.id, path) },
-                                                    onLoadFiles = { sendLoadFiles(selectedItem.id) },
-                                                    onRemove = { pendingRemove = selectedItem },
-                                                    scrollable = false
-                                                )
-                                            }
-                                        }
+                                        items(downloadItems, key = { it.id }) { card(it) }
                                         item { Spacer(modifier = Modifier.height(84.dp)) }
+                                    }
+                                    if (selectedItem != null && inspectorMode != InspectorMode.HIDDEN) {
+                                        ModalBottomSheet(
+                                            onDismissRequest = { inspectorMode = InspectorMode.HIDDEN },
+                                            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                                            modifier = Modifier.statusBarsPadding(),
+                                            containerColor = p.surface,
+                                            dragHandle = null
+                                        ) {
+                                            inspector(Modifier)
+                                        }
                                     }
                                 }
                             }
@@ -843,131 +782,144 @@ fun KiteTorrentApp() {
     }
 
     if (showAddSheet) {
+        val setInput: (String) -> Unit = {
+            if (it.length > MAX_INPUT_CHARS) {
+                magnetError = "That text is too long to be a magnet link"
+            } else {
+                magnetInput = it
+                magnetError = null
+            }
+        }
         AddTorrentSheet(
             magnetInput = magnetInput,
-            onMagnetChange = { magnetInput = it },
+            error = magnetError,
+            onMagnetChange = setInput,
             onPasteClipboard = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                val clipData = cm?.primaryClip
-                val clip = if (clipData != null && clipData.itemCount > 0) {
-                    clipData.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
-                } else {
-                    null
+                val clipItem = runCatching { cm?.primaryClip }.getOrNull()
+                    ?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                val clipUri = clipItem?.uri
+                val text = clipItem?.text?.toString()?.trim()
+                when {
+                    !text.isNullOrEmpty() -> setInput(text)
+                    clipUri == null -> magnetError = "Clipboard is empty"
+                    clipUri.scheme.equals("magnet", ignoreCase = true) -> setInput(clipUri.toString())
+                    clipUri.scheme.equals("content", ignoreCase = true) -> {
+                        showAddSheet = false
+                        Imports.open(context, clipUri)
+                    }
+                    else -> setInput(clipUri.toString())
                 }
-                if (!clip.isNullOrEmpty()) magnetInput = clip
-                else Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
             },
             onImportFile = {
                 showAddSheet = false
-                torrentFilePicker.launch(
-                    arrayOf("application/x-bittorrent", "application/octet-stream", "*/*")
-                )
+                torrentFilePicker.launch(TORRENT_TYPES)
             },
             onStartMagnet = {
-                val trimmed = magnetInput.trim()
-                if (trimmed.isNotEmpty()) {
-                    TorrentForegroundService.sendAction(
-                        context,
-                        Intent(context, TorrentForegroundService::class.java).apply {
-                            action = TorrentForegroundService.ACTION_ADD_MAGNET
-                            putExtra(TorrentForegroundService.EXTRA_MAGNET_URI, trimmed)
+                val input = magnetInput
+                scope.launch {
+                    val result = withContext(Dispatchers.Default) { runCatching { inspectMagnet(input) } }
+                    val preview = result.getOrNull()
+                    when {
+                        preview == null -> magnetError = result.exceptionOrNull()?.userMessage("Invalid magnet link")
+                        Transfers.snapshots.value.any { it.id == preview.id } ->
+                            magnetError = "This torrent is already in your downloads"
+                        else -> {
+                            Transfers.addMagnet(preview.magnetUri ?: input)
+                            magnetInput = ""
+                            magnetError = null
+                            showAddSheet = false
                         }
-                    )
+                    }
                 }
-                magnetInput = ""
-                showAddSheet = false
             },
-            onDismiss = { showAddSheet = false }
+            onDismiss = {
+                showAddSheet = false
+                magnetError = null
+            }
         )
     }
 
     pendingExternal?.let { incoming ->
-        val label = when (incoming) {
-            is PendingExternalDownload.Magnet ->
-                runCatching {
-                    val query = incoming.uri.substringAfter('?', "")
-                    Uri.parse("https://local/?$query").getQueryParameter("dn")
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: incoming.uri.take(120)
-            is PendingExternalDownload.TorrentUri ->
-                incoming.uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Selected .torrent file"
-        }
+        val preview = incoming.preview
         AlertDialog(
             containerColor = p.surface,
-            onDismissRequest = { MainActivity.pendingExternalIntent.value = null },
-            title = { Text("Start external download?", color = p.textPrimary) },
+            onDismissRequest = { Imports.clear() },
+            title = { Text("Start download?", color = p.textPrimary) },
             text = {
-                Text(
-                    label,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    color = p.textSecondary
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(preview.name, maxLines = 3, overflow = TextOverflow.Ellipsis, color = p.textPrimary)
+                    val size = preview.totalBytes
+                    val count = preview.fileCount
+                    Text(
+                        if (size != null && count != null) {
+                            "${FileExporter.formatBytes(size)} · $count ${if (count == 1u) "file" else "files"}" +
+                                if (preview.isPrivate) " · Private torrent" else ""
+                        } else {
+                            "Magnet link. Its name comes from the link, and its size is known once peers respond."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.textSecondary
+                    )
+                    Text("Info hash ${preview.id}", style = KiteFonts.MonoSm, color = p.textSecondary)
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        MainActivity.pendingExternalIntent.value = null
-                        when (incoming) {
-                            is PendingExternalDownload.Magnet -> {
-                                TorrentForegroundService.sendAction(
-                                    context,
-                                    Intent(context, TorrentForegroundService::class.java).apply {
-                                        action = TorrentForegroundService.ACTION_ADD_MAGNET
-                                        putExtra(TorrentForegroundService.EXTRA_MAGNET_URI, incoming.uri)
-                                    }
-                                )
-                            }
-                            is PendingExternalDownload.TorrentUri -> {
-                                scope.launch { importTorrentUri(context, incoming.uri) }
-                            }
-                        }
+                        Imports.clear()
+                        incoming.start()
+                        currentTab = AppTab.DOWNLOADS
                     }
                 ) { Text("Download") }
             },
             dismissButton = {
-                TextButton(onClick = { MainActivity.pendingExternalIntent.value = null }) {
+                TextButton(onClick = { Imports.clear() }) {
                     Text("Cancel", color = p.textPrimary)
                 }
             }
         )
     }
 
-    pendingRemove?.let { target ->
+    snapshots.firstOrNull { it.id == pendingRemoveId }?.let { target ->
+        val done = target.state.isFinished
+        val saved = remember(target.id, exports[target.id]) { FileExporter.hasAutoSaved(context, target.id) }
         AlertDialog(
             containerColor = p.surface,
-            onDismissRequest = { pendingRemove = null },
+            onDismissRequest = { pendingRemoveId = null },
             title = { Text("Remove transfer?", color = p.textPrimary) },
-            text = { Text(target.name, maxLines = 2, overflow = TextOverflow.Ellipsis, color = p.textSecondary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(target.name, maxLines = 2, overflow = TextOverflow.Ellipsis, color = p.textPrimary)
+                    Text(
+                        when {
+                            target.pendingMagnet != null -> "This magnet link will be removed."
+                            done && saved -> "This deletes the copy KiteTorrent keeps. The copy saved in Downloads/KiteTorrent stays."
+                            done -> "These files haven't been saved to Downloads. Deleting removes them for good."
+                            else -> "This deletes the partly downloaded data."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.textSecondary
+                    )
+                    if (done && !saved) {
+                        TextButton(onClick = {
+                            Transfers.saveAndRemove(target.id)
+                            pendingRemoveId = null
+                        }) { Text("Save to Downloads, then remove") }
+                    }
+                }
+            },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = p.error, contentColor = Color.White),
                     onClick = {
-                        TorrentForegroundService.sendAction(
-                            context,
-                            Intent(context, TorrentForegroundService::class.java).apply {
-                                action = TorrentForegroundService.ACTION_REMOVE
-                                putExtra(TorrentForegroundService.EXTRA_TORRENT_ID, target.id)
-                                putExtra(TorrentForegroundService.EXTRA_DELETE_FILES, true)
-                            }
-                        )
-                        pendingRemove = null
+                        Transfers.remove(target.id)
+                        pendingRemoveId = null
                     }
-                ) { Text("Delete file") }
+                ) { Text(if ((done && saved) || target.pendingMagnet != null) "Remove" else "Delete") }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        TorrentForegroundService.sendAction(
-                            context,
-                            Intent(context, TorrentForegroundService::class.java).apply {
-                                action = TorrentForegroundService.ACTION_REMOVE
-                                putExtra(TorrentForegroundService.EXTRA_TORRENT_ID, target.id)
-                                putExtra(TorrentForegroundService.EXTRA_DELETE_FILES, false)
-                            }
-                        )
-                        pendingRemove = null
-                    }
-                ) { Text("Keep file", color = p.textPrimary) }
+                TextButton(onClick = { pendingRemoveId = null }) { Text("Cancel", color = p.textPrimary) }
             }
         )
     }
@@ -979,66 +931,5 @@ private fun TabIcon(tab: AppTab, color: Color) {
         AppTab.DOWNLOADS -> DownloadArrowIcon(color = color, size = 20.dp)
         AppTab.LIBRARY -> FolderIcon(color = color, size = 20.dp)
         AppTab.SETTINGS -> Icon(Icons.Rounded.Settings, contentDescription = tab.label, tint = color)
-    }
-}
-
-private fun cleanErrorCopy(raw: String): String {
-    val afterDetail = raw.substringAfter("detail=", raw).removeSuffix(")").trim()
-    return when {
-        afterDetail.contains("allow_overwrite", ignoreCase = true) ->
-            "That file already exists. Resume it from Downloads instead."
-        afterDetail.contains("permission denied", ignoreCase = true) || afterDetail.contains("code 13", ignoreCase = true) ->
-            "Android blocked access to that folder. Downloads stay safely inside Downloads/KiteTorrent."
-        afterDetail.contains("No space", ignoreCase = true) ->
-            "Storage is full. Free up space and resume."
-        else -> afterDetail
-    }
-}
-
-private const val MAX_TORRENT_INTENT_BYTES = 512 * 1024
-
-private suspend fun importTorrentUri(context: Context, uri: Uri) {
-    val result = withContext(Dispatchers.IO) {
-        runCatching {
-            require(uri.scheme.equals("content", ignoreCase = true)) {
-                "Only content:// .torrent files are supported"
-            }
-            val stream = context.contentResolver.openInputStream(uri)
-                ?: error("Unable to open file")
-            stream.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                var total = 0
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    total += read
-                    require(total <= MAX_TORRENT_INTENT_BYTES) {
-                        "File too large (>512 KB) to be a standard .torrent file"
-                    }
-                    out.write(buf, 0, read)
-                }
-                val data = out.toByteArray()
-                require(data.isNotEmpty()) { "Selected file is empty" }
-                data
-            }
-        }
-    }
-    result.onSuccess { bytes ->
-        TorrentForegroundService.sendAction(
-            context,
-            Intent(context, TorrentForegroundService::class.java).apply {
-                action = TorrentForegroundService.ACTION_ADD_TORRENT_BYTES
-                putExtra(TorrentForegroundService.EXTRA_TORRENT_BYTES, bytes)
-            }
-        )
-    }.onFailure { err ->
-        withContext(Dispatchers.Main) {
-            Toast.makeText(
-                context,
-                err.message ?: "Unable to read .torrent file",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
     }
 }

@@ -8,11 +8,12 @@ pub enum ErrorKind {
     NoSeeders,
     NotFound,
     EngineStopped,
+    AlreadyExists,
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum KiteError {
-    #[error("{kind:?}: {detail}")]
+    #[error("{detail}")]
     Engine { kind: ErrorKind, detail: String },
 }
 

@@ -13,9 +13,10 @@ object NativeTls {
     private external fun nativeInit(context: Context): Boolean
 
     @Synchronized
-    fun ensureInitialized(context: Context) {
+    fun ensureInitialized(context: Context): Boolean {
         if (!initialized.get() && nativeInit(context.applicationContext)) {
             initialized.set(true)
         }
+        return initialized.get()
     }
 }

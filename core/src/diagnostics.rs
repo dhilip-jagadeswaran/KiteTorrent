@@ -18,13 +18,17 @@ pub fn build_diagnostic_hint(
                     .to_string(),
             );
         }
-        if lower.contains("no space") || lower.contains("enospc") {
+        if lower.contains("no space") || lower.contains("enospc") || lower.contains("os error 28") {
             return Some("Storage is full. Free up space and resume.".to_string());
         }
         return Some(err.to_string());
     }
 
-    if state == "Initializing" || state == "FetchingMetadata" {
+    if state == "Initializing" {
+        return Some("Checking downloaded data…".to_string());
+    }
+
+    if state == "FetchingMetadata" {
         if !dht_enabled {
             return Some("Fetching metadata via trackers (DHT disabled)…".to_string());
         }
@@ -72,7 +76,7 @@ mod tests {
 
     #[test]
     fn respects_disabled_dht() {
-        let hint = build_diagnostic_hint("Initializing", 0, 0, false, 0, None);
+        let hint = build_diagnostic_hint("FetchingMetadata", 0, 0, false, 0, None);
         assert!(hint.unwrap().contains("DHT disabled"));
     }
 }

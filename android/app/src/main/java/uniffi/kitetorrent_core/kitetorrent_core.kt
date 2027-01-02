@@ -708,34 +708,6 @@ internal open class UniffiForeignFutureResultVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultVoid.UniffiByValue,)
 }
-internal interface UniffiCallbackInterfaceEngineListenerMethod0 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`items`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
-}
-internal interface UniffiCallbackInterfaceEngineListenerMethod1 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`id`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
-}
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "onSnapshots", "onCompleted")
-internal open class UniffiVTableCallbackInterfaceEngineListener(
-    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
-    @JvmField internal var `onSnapshots`: UniffiCallbackInterfaceEngineListenerMethod0? = null,
-    @JvmField internal var `onCompleted`: UniffiCallbackInterfaceEngineListenerMethod1? = null,
-) : Structure() {
-    class UniffiByValue(
-        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
-        `onSnapshots`: UniffiCallbackInterfaceEngineListenerMethod0? = null,
-        `onCompleted`: UniffiCallbackInterfaceEngineListenerMethod1? = null,
-    ): UniffiVTableCallbackInterfaceEngineListener(`uniffiFree`,`uniffiClone`,`onSnapshots`,`onCompleted`,), Structure.ByValue
-
-   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceEngineListener) {
-        `uniffiFree` = other.`uniffiFree`
-        `uniffiClone` = other.`uniffiClone`
-        `onSnapshots` = other.`onSnapshots`
-        `onCompleted` = other.`onCompleted`
-    }
-
-}
 
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
@@ -761,6 +733,14 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_kitetorrent_core_checksum_func_inspect_magnet(
+    ): Int
+    external fun uniffi_kitetorrent_core_checksum_func_inspect_torrent(
+    ): Int
+    external fun uniffi_kitetorrent_core_checksum_func_max_torrent_bytes(
+    ): Int
+    external fun uniffi_kitetorrent_core_checksum_func_validate_proxy_url(
+    ): Int
     external fun uniffi_kitetorrent_core_checksum_method_kiteengine_add_magnet(
     ): Int
     external fun uniffi_kitetorrent_core_checksum_method_kiteengine_add_torrent_bytes(
@@ -773,17 +753,17 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_kitetorrent_core_checksum_method_kiteengine_resume(
     ): Int
+    external fun uniffi_kitetorrent_core_checksum_method_kiteengine_select_files(
+    ): Int
     external fun uniffi_kitetorrent_core_checksum_method_kiteengine_set_rate_limits(
     ): Int
     external fun uniffi_kitetorrent_core_checksum_method_kiteengine_shutdown(
     ): Int
     external fun uniffi_kitetorrent_core_checksum_method_kiteengine_snapshots(
     ): Int
+    external fun uniffi_kitetorrent_core_checksum_method_kiteengine_startup_warning(
+    ): Int
     external fun uniffi_kitetorrent_core_checksum_constructor_kiteengine_new(
-    ): Int
-    external fun uniffi_kitetorrent_core_checksum_method_enginelistener_on_snapshots(
-    ): Int
-    external fun uniffi_kitetorrent_core_checksum_method_enginelistener_on_completed(
     ): Int
     external fun ffi_kitetorrent_core_uniffi_contract_version(
     ): Int
@@ -802,7 +782,6 @@ internal object UniffiLib {
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "kitetorrent_core"))
         uniffiEnsureInitialized()
-        uniffiCallbackInterfaceEngineListener.register(this)
         
     }
 
@@ -813,9 +792,9 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_kitetorrent_core_fn_constructor_kiteengine_new(`config`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_kitetorrent_core_fn_method_kiteengine_add_magnet(`ptr`: Long,`uri`: RustBuffer.ByValue,`selectedFiles`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_kitetorrent_core_fn_method_kiteengine_add_magnet(`ptr`: Long,`uri`: RustBuffer.ByValue,`fetchNow`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_kitetorrent_core_fn_method_kiteengine_add_torrent_bytes(`ptr`: Long,`data`: RustBuffer.ByValue,`selectedFiles`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_kitetorrent_core_fn_method_kiteengine_add_torrent_bytes(`ptr`: Long,`data`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_kitetorrent_core_fn_method_kiteengine_list_files(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -825,14 +804,24 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_kitetorrent_core_fn_method_kiteengine_resume(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_kitetorrent_core_fn_method_kiteengine_select_files(`ptr`: Long,`id`: RustBuffer.ByValue,`indices`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_kitetorrent_core_fn_method_kiteengine_set_rate_limits(`ptr`: Long,`downloadBps`: Int,`uploadBps`: Int,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_kitetorrent_core_fn_method_kiteengine_shutdown(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_kitetorrent_core_fn_method_kiteengine_snapshots(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_kitetorrent_core_fn_init_callback_vtable_enginelistener(`vtable`: UniffiVTableCallbackInterfaceEngineListener,
-    ): Unit
+    external fun uniffi_kitetorrent_core_fn_method_kiteengine_startup_warning(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_kitetorrent_core_fn_func_inspect_magnet(`input`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_kitetorrent_core_fn_func_inspect_torrent(`data`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_kitetorrent_core_fn_func_max_torrent_bytes(uniffi_out_err: Pointer, 
+    ): Int
+    external fun uniffi_kitetorrent_core_fn_func_validate_proxy_url(`raw`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun ffi_kitetorrent_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_kitetorrent_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer, 
@@ -952,10 +941,22 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
-    if ((lib.uniffi_kitetorrent_core_checksum_method_kiteengine_add_magnet() and 0xFFFF) != 52898) {
+    if ((lib.uniffi_kitetorrent_core_checksum_func_inspect_magnet() and 0xFFFF) != 31979) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_kitetorrent_core_checksum_method_kiteengine_add_torrent_bytes() and 0xFFFF) != 48162) {
+    if ((lib.uniffi_kitetorrent_core_checksum_func_inspect_torrent() and 0xFFFF) != 19664) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_kitetorrent_core_checksum_func_max_torrent_bytes() and 0xFFFF) != 63170) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_kitetorrent_core_checksum_func_validate_proxy_url() and 0xFFFF) != 34399) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_kitetorrent_core_checksum_method_kiteengine_add_magnet() and 0xFFFF) != 27210) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_kitetorrent_core_checksum_method_kiteengine_add_torrent_bytes() and 0xFFFF) != 10629) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_kitetorrent_core_checksum_method_kiteengine_list_files() and 0xFFFF) != 24630) {
@@ -970,6 +971,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_kitetorrent_core_checksum_method_kiteengine_resume() and 0xFFFF) != 37006) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_kitetorrent_core_checksum_method_kiteengine_select_files() and 0xFFFF) != 56936) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_kitetorrent_core_checksum_method_kiteengine_set_rate_limits() and 0xFFFF) != 15102) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -979,13 +983,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_kitetorrent_core_checksum_method_kiteengine_snapshots() and 0xFFFF) != 52617) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_kitetorrent_core_checksum_method_kiteengine_startup_warning() and 0xFFFF) != 49484) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_kitetorrent_core_checksum_constructor_kiteengine_new() and 0xFFFF) != 23229) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_kitetorrent_core_checksum_method_enginelistener_on_snapshots() and 0xFFFF) != 47926) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_kitetorrent_core_checksum_method_enginelistener_on_completed() and 0xFFFF) != 63153) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1079,38 +1080,7 @@ object UniffiWithHandle
  *
  * @suppress
  * */
-object NoHandle// Magic number for the Rust proxy to call using the same mechanism as every other method,
-// to free the callback once it's dropped by Rust.
-internal const val IDX_CALLBACK_FREE = 0
-// Callback return codes
-internal const val UNIFFI_CALLBACK_SUCCESS = 0
-internal const val UNIFFI_CALLBACK_ERROR = 1
-internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
-
-/**
- * @suppress
- */
-public abstract class FfiConverterCallbackInterface<CallbackInterface: Any>: FfiConverter<CallbackInterface, Long> {
-    internal val handleMap = UniffiHandleMap<CallbackInterface>()
-
-    internal fun drop(handle: Long) {
-        handleMap.remove(handle)
-    }
-
-    override fun lift(value: Long): CallbackInterface {
-        return handleMap.get(value)
-    }
-
-    override fun read(buf: ByteBuffer) = lift(buf.getLong())
-
-    override fun lower(value: CallbackInterface) = handleMap.insert(value)
-
-    override fun allocationSize(value: CallbackInterface) = 8UL
-
-    override fun write(value: CallbackInterface, buf: ByteBuffer) {
-        buf.putLong(lower(value))
-    }
-}
+object NoHandle
 /**
  * The cleaner interface for Object finalization code to run.
  * This is the entry point to any implementation that we're using.
@@ -1419,9 +1389,16 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
 
 public interface KiteEngineInterface {
     
-    fun `addMagnet`(`uri`: kotlin.String, `selectedFiles`: List<kotlin.UInt>?): kotlin.String
+    /**
+     * Registers a magnet link and returns at once. Metadata is fetched in the background
+     * unless `fetch_now` is false; the resolved torrent is added paused.
+     */
+    fun `addMagnet`(`uri`: kotlin.String, `fetchNow`: kotlin.Boolean): kotlin.String
     
-    fun `addTorrentBytes`(`data`: kotlin.ByteArray, `selectedFiles`: List<kotlin.UInt>?): kotlin.String
+    /**
+     * Adds a .torrent file paused. Call `resume` to start it.
+     */
+    fun `addTorrentBytes`(`data`: kotlin.ByteArray): kotlin.String
     
     fun `listFiles`(`id`: kotlin.String): List<TorrentFile>
     
@@ -1430,6 +1407,8 @@ public interface KiteEngineInterface {
     fun `remove`(`id`: kotlin.String, `deleteFiles`: kotlin.Boolean)
     
     fun `resume`(`id`: kotlin.String)
+    
+    fun `selectFiles`(`id`: kotlin.String, `indices`: List<kotlin.UInt>)
     
     /**
      * Live runtime update of global bandwidth caps (0 = unlimited). No restart required.
@@ -1442,6 +1421,8 @@ public interface KiteEngineInterface {
     fun `shutdown`()
     
     fun `snapshots`(): List<TorrentSnapshot>
+    
+    fun `startupWarning`(): kotlin.String?
     
     companion object
 }
@@ -1562,7 +1543,11 @@ open class KiteEngine: Disposable, AutoCloseable, KiteEngineInterface
     }
 
     
-    @Throws(KiteException::class)override fun `addMagnet`(`uri`: kotlin.String, `selectedFiles`: List<kotlin.UInt>?): kotlin.String {
+    /**
+     * Registers a magnet link and returns at once. Metadata is fetched in the background
+     * unless `fetch_now` is false; the resolved torrent is added paused.
+     */
+    @Throws(KiteException::class)override fun `addMagnet`(`uri`: kotlin.String, `fetchNow`: kotlin.Boolean): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
     uniffiRustCallWithError(KiteException) { _status ->
@@ -1570,7 +1555,7 @@ open class KiteEngine: Disposable, AutoCloseable, KiteEngineInterface
         it,
         
         FfiConverterString.lower(`uri`),
-        FfiConverterOptionalSequenceUInt.lower(`selectedFiles`),_status)
+        FfiConverterBoolean.lower(`fetchNow`),_status)
 }
     }
     )
@@ -1578,15 +1563,17 @@ open class KiteEngine: Disposable, AutoCloseable, KiteEngineInterface
     
 
     
-    @Throws(KiteException::class)override fun `addTorrentBytes`(`data`: kotlin.ByteArray, `selectedFiles`: List<kotlin.UInt>?): kotlin.String {
+    /**
+     * Adds a .torrent file paused. Call `resume` to start it.
+     */
+    @Throws(KiteException::class)override fun `addTorrentBytes`(`data`: kotlin.ByteArray): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
     uniffiRustCallWithError(KiteException) { _status ->
     UniffiLib.uniffi_kitetorrent_core_fn_method_kiteengine_add_torrent_bytes(
         it,
         
-        FfiConverterByteArray.lower(`data`),
-        FfiConverterOptionalSequenceUInt.lower(`selectedFiles`),_status)
+        FfiConverterByteArray.lower(`data`),_status)
 }
     }
     )
@@ -1652,6 +1639,21 @@ open class KiteEngine: Disposable, AutoCloseable, KiteEngineInterface
     
 
     
+    @Throws(KiteException::class)override fun `selectFiles`(`id`: kotlin.String, `indices`: List<kotlin.UInt>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(KiteException) { _status ->
+    UniffiLib.uniffi_kitetorrent_core_fn_method_kiteengine_select_files(
+        it,
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterSequenceUInt.lower(`indices`),_status)
+}
+    }
+    
+    
+
+    
     /**
      * Live runtime update of global bandwidth caps (0 = unlimited). No restart required.
      */
@@ -1689,6 +1691,19 @@ open class KiteEngine: Disposable, AutoCloseable, KiteEngineInterface
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_kitetorrent_core_fn_method_kiteengine_snapshots(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `startupWarning`(): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_kitetorrent_core_fn_method_kiteengine_startup_warning(
         it,
         _status)
 }
@@ -1742,9 +1757,14 @@ data class EngineConfig (
     , 
     var `stateDir`: kotlin.String
     , 
+    /**
+     * Load saved torrents without opening any network connections.
+     */
+    var `offline`: kotlin.Boolean
+    , 
     var `enableDht`: kotlin.Boolean
     , 
-    var `stopSeedingOnComplete`: kotlin.Boolean
+    var `enableExtraTrackers`: kotlin.Boolean
     , 
     var `enableLsd`: kotlin.Boolean
     , 
@@ -1783,6 +1803,7 @@ public object FfiConverterTypeEngineConfig: FfiConverterRustBuffer<EngineConfig>
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterTypeTransportMode.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterUInt.read(buf),
@@ -1795,8 +1816,9 @@ public object FfiConverterTypeEngineConfig: FfiConverterRustBuffer<EngineConfig>
     override fun allocationSize(value: EngineConfig) = (
             FfiConverterString.allocationSize(value.`downloadDir`) +
             FfiConverterString.allocationSize(value.`stateDir`) +
+            FfiConverterBoolean.allocationSize(value.`offline`) +
             FfiConverterBoolean.allocationSize(value.`enableDht`) +
-            FfiConverterBoolean.allocationSize(value.`stopSeedingOnComplete`) +
+            FfiConverterBoolean.allocationSize(value.`enableExtraTrackers`) +
             FfiConverterBoolean.allocationSize(value.`enableLsd`) +
             FfiConverterBoolean.allocationSize(value.`enableUpnp`) +
             FfiConverterTypeTransportMode.allocationSize(value.`transportMode`) +
@@ -1810,8 +1832,9 @@ public object FfiConverterTypeEngineConfig: FfiConverterRustBuffer<EngineConfig>
     override fun write(value: EngineConfig, buf: ByteBuffer) {
             FfiConverterString.write(value.`downloadDir`, buf)
             FfiConverterString.write(value.`stateDir`, buf)
+            FfiConverterBoolean.write(value.`offline`, buf)
             FfiConverterBoolean.write(value.`enableDht`, buf)
-            FfiConverterBoolean.write(value.`stopSeedingOnComplete`, buf)
+            FfiConverterBoolean.write(value.`enableExtraTrackers`, buf)
             FfiConverterBoolean.write(value.`enableLsd`, buf)
             FfiConverterBoolean.write(value.`enableUpnp`, buf)
             FfiConverterTypeTransportMode.write(value.`transportMode`, buf)
@@ -1830,9 +1853,13 @@ data class TorrentFile (
     , 
     var `path`: kotlin.String
     , 
+    var `absolutePath`: kotlin.String
+    , 
     var `sizeBytes`: kotlin.ULong
     , 
     var `selected`: kotlin.Boolean
+    , 
+    var `complete`: kotlin.Boolean
     
 ){
     
@@ -1851,7 +1878,9 @@ public object FfiConverterTypeTorrentFile: FfiConverterRustBuffer<TorrentFile> {
         return TorrentFile(
             FfiConverterUInt.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
         )
     }
@@ -1859,15 +1888,86 @@ public object FfiConverterTypeTorrentFile: FfiConverterRustBuffer<TorrentFile> {
     override fun allocationSize(value: TorrentFile) = (
             FfiConverterUInt.allocationSize(value.`index`) +
             FfiConverterString.allocationSize(value.`path`) +
+            FfiConverterString.allocationSize(value.`absolutePath`) +
             FfiConverterULong.allocationSize(value.`sizeBytes`) +
-            FfiConverterBoolean.allocationSize(value.`selected`)
+            FfiConverterBoolean.allocationSize(value.`selected`) +
+            FfiConverterBoolean.allocationSize(value.`complete`)
     )
 
     override fun write(value: TorrentFile, buf: ByteBuffer) {
             FfiConverterUInt.write(value.`index`, buf)
             FfiConverterString.write(value.`path`, buf)
+            FfiConverterString.write(value.`absolutePath`, buf)
             FfiConverterULong.write(value.`sizeBytes`, buf)
             FfiConverterBoolean.write(value.`selected`, buf)
+            FfiConverterBoolean.write(value.`complete`, buf)
+    }
+}
+
+
+
+/**
+ * What the user is about to add, shown before anything is downloaded.
+ */
+data class TorrentPreview (
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    /**
+     * Unknown (None) for magnet links until metadata arrives.
+     */
+    var `totalBytes`: kotlin.ULong?
+    , 
+    var `fileCount`: kotlin.UInt?
+    , 
+    var `isPrivate`: kotlin.Boolean
+    , 
+    /**
+     * Canonical magnet link; None for .torrent files.
+     */
+    var `magnetUri`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTorrentPreview: FfiConverterRustBuffer<TorrentPreview> {
+    override fun read(buf: ByteBuffer): TorrentPreview {
+        return TorrentPreview(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TorrentPreview) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterOptionalULong.allocationSize(value.`totalBytes`) +
+            FfiConverterOptionalUInt.allocationSize(value.`fileCount`) +
+            FfiConverterBoolean.allocationSize(value.`isPrivate`) +
+            FfiConverterOptionalString.allocationSize(value.`magnetUri`)
+    )
+
+    override fun write(value: TorrentPreview, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterOptionalULong.write(value.`totalBytes`, buf)
+            FfiConverterOptionalUInt.write(value.`fileCount`, buf)
+            FfiConverterBoolean.write(value.`isPrivate`, buf)
+            FfiConverterOptionalString.write(value.`magnetUri`, buf)
     }
 }
 
@@ -1879,6 +1979,11 @@ data class TorrentSnapshot (
     var `name`: kotlin.String
     , 
     var `state`: TorrentState
+    , 
+    /**
+     * Files are still being verified, so progress and completion are not known yet.
+     */
+    var `checking`: kotlin.Boolean
     , 
     var `totalBytes`: kotlin.ULong
     , 
@@ -1894,7 +1999,20 @@ data class TorrentSnapshot (
     , 
     var `dhtNodes`: kotlin.UInt
     , 
+    /**
+     * Largest selected file.
+     */
     var `primaryFilePath`: kotlin.String?
+    , 
+    /**
+     * Number of selected files.
+     */
+    var `fileCount`: kotlin.UInt
+    , 
+    /**
+     * Set while a magnet link is still waiting for its metadata.
+     */
+    var `pendingMagnet`: kotlin.String?
     , 
     var `diagnosticHint`: kotlin.String?
     
@@ -1916,12 +2034,15 @@ public object FfiConverterTypeTorrentSnapshot: FfiConverterRustBuffer<TorrentSna
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterTypeTorrentState.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
@@ -1932,6 +2053,7 @@ public object FfiConverterTypeTorrentSnapshot: FfiConverterRustBuffer<TorrentSna
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterTypeTorrentState.allocationSize(value.`state`) +
+            FfiConverterBoolean.allocationSize(value.`checking`) +
             FfiConverterULong.allocationSize(value.`totalBytes`) +
             FfiConverterULong.allocationSize(value.`downloadedBytes`) +
             FfiConverterULong.allocationSize(value.`uploadedBytes`) +
@@ -1940,6 +2062,8 @@ public object FfiConverterTypeTorrentSnapshot: FfiConverterRustBuffer<TorrentSna
             FfiConverterUInt.allocationSize(value.`connectedPeers`) +
             FfiConverterUInt.allocationSize(value.`dhtNodes`) +
             FfiConverterOptionalString.allocationSize(value.`primaryFilePath`) +
+            FfiConverterUInt.allocationSize(value.`fileCount`) +
+            FfiConverterOptionalString.allocationSize(value.`pendingMagnet`) +
             FfiConverterOptionalString.allocationSize(value.`diagnosticHint`)
     )
 
@@ -1947,6 +2071,7 @@ public object FfiConverterTypeTorrentSnapshot: FfiConverterRustBuffer<TorrentSna
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterTypeTorrentState.write(value.`state`, buf)
+            FfiConverterBoolean.write(value.`checking`, buf)
             FfiConverterULong.write(value.`totalBytes`, buf)
             FfiConverterULong.write(value.`downloadedBytes`, buf)
             FfiConverterULong.write(value.`uploadedBytes`, buf)
@@ -1955,6 +2080,8 @@ public object FfiConverterTypeTorrentSnapshot: FfiConverterRustBuffer<TorrentSna
             FfiConverterUInt.write(value.`connectedPeers`, buf)
             FfiConverterUInt.write(value.`dhtNodes`, buf)
             FfiConverterOptionalString.write(value.`primaryFilePath`, buf)
+            FfiConverterUInt.write(value.`fileCount`, buf)
+            FfiConverterOptionalString.write(value.`pendingMagnet`, buf)
             FfiConverterOptionalString.write(value.`diagnosticHint`, buf)
     }
 }
@@ -1971,7 +2098,8 @@ enum class ErrorKind {
     TRACKER_FAILED,
     NO_SEEDERS,
     NOT_FOUND,
-    ENGINE_STOPPED;
+    ENGINE_STOPPED,
+    ALREADY_EXISTS;
 
     
 
@@ -2247,77 +2375,66 @@ public object FfiConverterTypeTransportMode: FfiConverterRustBuffer<TransportMod
 
 
 
-
-public interface EngineListener {
-    
-    fun `onSnapshots`(`items`: List<TorrentSnapshot>)
-    
-    fun `onCompleted`(`id`: kotlin.String)
-    
-    companion object
-}
-
-
-
-// Put the implementation in an object so we don't pollute the top-level namespace
-internal object uniffiCallbackInterfaceEngineListener {
-    internal object `onSnapshots`: UniffiCallbackInterfaceEngineListenerMethod0 {
-        override fun callback(`uniffiHandle`: Long,`items`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
-            val uniffiObj = FfiConverterTypeEngineListener.handleMap.get(uniffiHandle)
-            val makeCall = { ->
-                uniffiObj.`onSnapshots`(
-                    FfiConverterSequenceTypeTorrentSnapshot.lift(`items`),
-                )
-            }
-            val writeReturn = { _: Unit -> Unit }
-            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
-        }
-    }
-    internal object `onCompleted`: UniffiCallbackInterfaceEngineListenerMethod1 {
-        override fun callback(`uniffiHandle`: Long,`id`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
-            val uniffiObj = FfiConverterTypeEngineListener.handleMap.get(uniffiHandle)
-            val makeCall = { ->
-                uniffiObj.`onCompleted`(
-                    FfiConverterString.lift(`id`),
-                )
-            }
-            val writeReturn = { _: Unit -> Unit }
-            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
-        }
-    }
-
-    internal object uniffiFree: UniffiCallbackInterfaceFree {
-        override fun callback(handle: Long) {
-            FfiConverterTypeEngineListener.handleMap.remove(handle)
-        }
-    }
-
-    internal object uniffiClone: UniffiCallbackInterfaceClone {
-        override fun callback(handle: Long): Long {
-            return FfiConverterTypeEngineListener.handleMap.clone(handle)
-        }
-    }
-
-    internal var vtable = UniffiVTableCallbackInterfaceEngineListener.UniffiByValue(
-        uniffiFree,
-        uniffiClone,
-        `onSnapshots`,
-        `onCompleted`,
-    )
-
-    // Registers the foreign callback with the Rust side.
-    // This method is generated for each callback interface.
-    internal fun register(lib: UniffiLib) {
-        lib.uniffi_kitetorrent_core_fn_init_callback_vtable_enginelistener(vtable)
-    }
-}
-
 /**
- * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
- *
  * @suppress
  */
-public object FfiConverterTypeEngineListener: FfiConverterCallbackInterface<EngineListener>()
+public object FfiConverterOptionalUInt: FfiConverterRustBuffer<kotlin.UInt?> {
+    override fun read(buf: ByteBuffer): kotlin.UInt? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterUInt.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.UInt?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterUInt.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.UInt?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterUInt.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
+    override fun read(buf: ByteBuffer): kotlin.ULong? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterULong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ULong?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterULong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ULong?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterULong.write(value, buf)
+        }
+    }
+}
 
 
 
@@ -2347,38 +2464,6 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         } else {
             buf.put(1)
             FfiConverterString.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterOptionalSequenceUInt: FfiConverterRustBuffer<List<kotlin.UInt>?> {
-    override fun read(buf: ByteBuffer): List<kotlin.UInt>? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterSequenceUInt.read(buf)
-    }
-
-    override fun allocationSize(value: List<kotlin.UInt>?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterSequenceUInt.allocationSize(value)
-        }
-    }
-
-    override fun write(value: List<kotlin.UInt>?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterSequenceUInt.write(value, buf)
         }
     }
 }
@@ -2466,4 +2551,53 @@ public object FfiConverterSequenceTypeTorrentSnapshot: FfiConverterRustBuffer<Li
         }
     }
 }
+    @Throws(KiteException::class) fun `inspectMagnet`(`input`: kotlin.String): TorrentPreview {
+            return FfiConverterTypeTorrentPreview.lift(
+    uniffiRustCallWithError(KiteException) { _status ->
+    UniffiLib.uniffi_kitetorrent_core_fn_func_inspect_magnet(
+    
+        
+        FfiConverterString.lower(`input`),_status)
+}
+    )
+    }
+    
+
+    @Throws(KiteException::class) fun `inspectTorrent`(`data`: kotlin.ByteArray): TorrentPreview {
+            return FfiConverterTypeTorrentPreview.lift(
+    uniffiRustCallWithError(KiteException) { _status ->
+    UniffiLib.uniffi_kitetorrent_core_fn_func_inspect_torrent(
+    
+        
+        FfiConverterByteArray.lower(`data`),_status)
+}
+    )
+    }
+    
+ fun `maxTorrentBytes`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_kitetorrent_core_fn_func_max_torrent_bytes(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Validates a proxy address and returns it normalized, or an empty string when unset.
+         */
+    @Throws(KiteException::class) fun `validateProxyUrl`(`raw`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(KiteException) { _status ->
+    UniffiLib.uniffi_kitetorrent_core_fn_func_validate_proxy_url(
+    
+        
+        FfiConverterString.lower(`raw`),_status)
+}
+    )
+    }
+    
+
 

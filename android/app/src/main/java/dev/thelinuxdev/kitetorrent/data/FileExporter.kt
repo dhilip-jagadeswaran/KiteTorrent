@@ -1,14 +1,17 @@
 package dev.thelinuxdev.kitetorrent.data
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,54 +19,94 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import uniffi.kitetorrent_core.TorrentFile
 
 data class ExportState(
     val active: Boolean = false,
     val progress: Float = 0f,
-    val statusText: String? = null
+    val statusText: String? = null,
+    val failed: Boolean = false
 )
 
 object FileExporter {
 
     private const val PREFS_AUTO_SAVE = "kitetorrent_exports"
     private const val KEY_EXPORTED_IDS = "exported_torrent_ids"
+    private const val KEY_INTERNAL_ROOT = "use_internal_root"
+    private const val MAX_NAME_BYTES = 200
+    private const val FREE_SPACE_RESERVE = 50L * 1024 * 1024
 
     private val exportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exportSlots = Semaphore(2)
     private val activeExports = ConcurrentHashMap.newKeySet<String>()
+    private val cancelledExports = ConcurrentHashMap.newKeySet<String>()
 
     private val _exports = MutableStateFlow<Map<String, ExportState>>(emptyMap())
     val exports: StateFlow<Map<String, ExportState>> = _exports.asStateFlow()
 
-    fun hasAutoSaved(context: Context, torrentId: String): Boolean {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_AUTO_SAVE, Context.MODE_PRIVATE)
-        return prefs.getStringSet(KEY_EXPORTED_IDS, emptySet())?.contains(torrentId) == true
-    }
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS_AUTO_SAVE, Context.MODE_PRIVATE)
 
+    val hasActiveExports: Boolean get() = activeExports.isNotEmpty()
+
+    fun isExporting(torrentId: String) = torrentId in activeExports
+
+    fun hasAutoSaved(context: Context, torrentId: String): Boolean =
+        prefs(context).getStringSet(KEY_EXPORTED_IDS, emptySet())?.contains(torrentId) == true
+
+    @Synchronized
     fun markAutoSaved(context: Context, torrentId: String) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_AUTO_SAVE, Context.MODE_PRIVATE)
-        val next = (prefs.getStringSet(KEY_EXPORTED_IDS, emptySet()) ?: emptySet()).toMutableSet()
+        val next = (prefs(context).getStringSet(KEY_EXPORTED_IDS, emptySet()) ?: emptySet()).toMutableSet()
         if (next.add(torrentId)) {
-            prefs.edit().putStringSet(KEY_EXPORTED_IDS, next).apply()
+            prefs(context).edit().putStringSet(KEY_EXPORTED_IDS, next).apply()
         }
     }
 
-    fun forgetAutoSaved(context: Context, torrentId: String) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_AUTO_SAVE, Context.MODE_PRIVATE)
-        val current = prefs.getStringSet(KEY_EXPORTED_IDS, emptySet()) ?: return
+    /** Stops any running export for this torrent and forgets its saved mark. */
+    @Synchronized
+    fun forget(context: Context, torrentId: String) {
+        if (torrentId in activeExports) cancelledExports.add(torrentId)
+        _exports.update { it - torrentId }
+        val current = prefs(context).getStringSet(KEY_EXPORTED_IDS, emptySet()) ?: return
         if (torrentId in current) {
-            val next = current.toMutableSet().apply { remove(torrentId) }
-            prefs.edit().putStringSet(KEY_EXPORTED_IDS, next).apply()
+            prefs(context).edit().putStringSet(KEY_EXPORTED_IDS, current - torrentId).apply()
         }
+    }
+
+    @Synchronized
+    fun forgetSavedMark(context: Context, torrentId: String) {
+        val current = prefs(context).getStringSet(KEY_EXPORTED_IDS, emptySet()) ?: return
+        prefs(context).edit().putStringSet(KEY_EXPORTED_IDS, current - torrentId).apply()
+        _exports.update { it - torrentId }
     }
 
     /**
      * Zero-permission app-specific storage path where Rust gets full POSIX random-access I/O.
-     * Falls back to internal filesDir if external storage is temporarily unmounted.
+     * The root is chosen once, so a temporarily missing volume is an error and never an empty library.
      */
     fun getDownloadDir(context: Context): File {
-        val root = context.getExternalFilesDir(null) ?: context.filesDir
-        val dir = File(root, "torrents")
+        val prefs = prefs(context)
+        val external = context.getExternalFilesDir(null)
+            ?.takeIf { Environment.getExternalStorageState(it) == Environment.MEDIA_MOUNTED }
+        val internal = File(context.filesDir, "torrents")
+        val useInternal = if (prefs.contains(KEY_INTERNAL_ROOT)) {
+            prefs.getBoolean(KEY_INTERNAL_ROOT, false)
+        } else {
+            val hasSaved = File(getStateDir(context), "session.json").exists()
+            if (external == null && hasSaved && internal.list().isNullOrEmpty()) {
+                error("Storage is unavailable. Try again in a moment.")
+            }
+            val choice = external == null || (internal.list()?.isNotEmpty() == true &&
+                File(external, "torrents").list().isNullOrEmpty())
+            prefs.edit().putBoolean(KEY_INTERNAL_ROOT, choice).apply()
+            choice
+        }
+        val dir = if (useInternal) internal
+        else File(external ?: error("Storage is unavailable. Try again in a moment."), "torrents")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
@@ -82,63 +125,86 @@ object FileExporter {
         }
         return allowedRoots.any { root ->
             val canonicalRoot = runCatching { root.canonicalFile }.getOrNull() ?: return@any false
-            val rootPath = canonicalRoot.path
-            val targetPath = canonicalTarget.path
-            targetPath == rootPath || targetPath.startsWith("$rootPath${File.separator}")
+            canonicalTarget.path.startsWith("${canonicalRoot.path}${File.separator}")
         }
     }
 
-    private fun sanitizeFileName(raw: String): String {
-        val stripped = raw
-            .replace('/', '_')
-            .replace('\\', '_')
-            .replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
-            .trim()
-            .trimStart('.')
-        return stripped.take(180).ifEmpty { "download.bin" }
+    fun sanitizeFileName(raw: String): String {
+        val stripped = buildString {
+            for (c in raw) {
+                when {
+                    c.isISOControl() || Character.getType(c) == Character.FORMAT.toInt() &&
+                        c != '\u200C' && c != '\u200D' -> Unit
+                    c in "\"*/:<>?\\|" -> append('_')
+                    else -> append(c)
+                }
+            }
+        }.trim().trimStart('.').trim()
+        if (stripped.isEmpty()) return "download.bin"
+        if (stripped.toByteArray().size <= MAX_NAME_BYTES) return stripped
+
+        val dot = stripped.lastIndexOf('.')
+        val ext = if (dot > 0 && stripped.length - dot <= 12) stripped.substring(dot) else ""
+        var budget = MAX_NAME_BYTES - ext.toByteArray().size
+        val stem = StringBuilder()
+        var i = 0
+        val end = stripped.length - ext.length
+        while (i < end) {
+            val cp = stripped.codePointAt(i)
+            val chars = String(Character.toChars(cp))
+            budget -= chars.toByteArray().size
+            if (budget < 0) break
+            stem.append(chars)
+            i += chars.length
+        }
+        return stem.toString().trimEnd() + ext
+    }
+
+    /** Folder under Downloads/KiteTorrent for one file; multi-file torrents keep their structure. */
+    fun exportSubfolder(torrentName: String, relativePath: String, multiFile: Boolean): String {
+        if (!multiFile) return ""
+        val parents = relativePath.split('/').dropLast(1).filter { it.isNotEmpty() }
+        return (listOf(torrentName) + parents).joinToString("/") { sanitizeFileName(it) }
     }
 
     /**
-     * Starts a single guarded export per torrent ID so rapid taps can never spawn duplicate
-     * multi-GB MediaStore copies, and runs off Activity lifecycle so switching apps won't abort it.
+     * Copies every selected file of a torrent to Downloads/KiteTorrent. Files already there are
+     * skipped, so retries and repeated taps never create duplicates.
      */
     fun startExport(
         context: Context,
         torrentId: String,
-        sourcePath: String,
-        onDone: (Result<Uri>) -> Unit
+        torrentName: String,
+        files: List<TorrentFile>,
+        onDone: (Result<Unit>) -> Unit = {}
     ): Boolean {
         if (!activeExports.add(torrentId)) return false
+        cancelledExports.remove(torrentId)
         val appContext = context.applicationContext
         updateExport(torrentId, ExportState(active = true, progress = 0f, statusText = "Saving 0%…"))
 
         exportScope.launch {
-            val result = exportToDownloads(appContext, File(sourcePath)) { pct ->
-                updateExport(
-                    torrentId,
-                    ExportState(
-                        active = true,
-                        progress = pct,
-                        statusText = "Saving ${(pct * 100).toInt()}%…"
-                    )
-                )
+            val result = exportSlots.withPermit {
+                runCatching { exportAll(appContext, torrentId, torrentName, files) }
             }
-            activeExports.remove(torrentId)
-            if (result.isSuccess) {
-                markAutoSaved(appContext, torrentId)
-                updateExport(
-                    torrentId,
-                    ExportState(active = false, progress = 1f, statusText = "Saved to Downloads/KiteTorrent")
-                )
-            } else {
-                updateExport(
-                    torrentId,
-                    ExportState(
-                        active = false,
-                        progress = 0f,
-                        statusText = "Save failed: ${result.exceptionOrNull()?.message}"
+            synchronized(this@FileExporter) {
+                activeExports.remove(torrentId)
+                if (cancelledExports.remove(torrentId)) {
+                    _exports.update { it - torrentId }
+                    return@launch
+                }
+                if (result.isSuccess) {
+                    markAutoSaved(appContext, torrentId)
+                    updateExport(
+                        torrentId,
+                        ExportState(progress = 1f, statusText = "Saved to Downloads/KiteTorrent")
                     )
-                )
+                } else {
+                    updateExport(
+                        torrentId,
+                        ExportState(statusText = "Save failed: ${result.exceptionOrNull()?.message}", failed = true)
+                    )
+                }
             }
             onDone(result)
         }
@@ -146,85 +212,129 @@ object FileExporter {
     }
 
     private fun updateExport(id: String, state: ExportState) {
-        _exports.value = _exports.value + (id to state)
+        _exports.update { it + (id to state) }
     }
 
-    /**
-     * Fast 1 MB buffered export into public Downloads/KiteTorrent/ via MediaStore.
-     * Guards against path traversal and deletes orphaned IS_PENDING=1 rows on failure.
-     */
-    fun exportToDownloads(
-        context: Context,
-        sourcePath: File,
-        onProgress: (Float) -> Unit = {}
-    ): Result<Uri> = runCatching {
-        val sourceFile = resolvePrimaryFile(context, sourcePath)
-            ?: error("File not found or outside allowed storage")
-        val safeName = sanitizeFileName(sourceFile.name)
-        val totalBytes = sourceFile.length().coerceAtLeast(1L)
-        val mime = guessMimeType(safeName)
-        val buffer = ByteArray(1024 * 1024) // 1 MB buffer for fast multi-GB flash copies
+    private fun exportAll(context: Context, id: String, name: String, files: List<TorrentFile>) {
+        val selected = files.filter { it.selected }
+        require(selected.isNotEmpty()) { "No files to save" }
+        val multiFile = files.size > 1
+        val base = "${Environment.DIRECTORY_DOWNLOADS}/KiteTorrent"
 
+        val todo = selected.mapNotNull { f ->
+            val source = resolveFile(context, File(f.absolutePath)) ?: error("${f.path} is missing")
+            val sub = exportSubfolder(name, f.path, multiFile)
+            val folder = if (sub.isEmpty()) "$base/" else "$base/$sub/"
+            val safeName = sanitizeFileName(source.name)
+            if (alreadyExported(context, folder, safeName, source.length())) null
+            else Triple(source, folder, safeName)
+        }
+        val total = todo.sumOf { it.first.length() }
+        if (todo.isNotEmpty()) {
+            val free = availableBytes(context, todo.first().first)
+            if (total + FREE_SPACE_RESERVE > free) {
+                error("Not enough storage (${formatBytes(total.toULong())} needed)")
+            }
+        }
+
+        val buffer = ByteArray(1024 * 1024)
+        var copied = 0L
+        var lastPct = 0
+        for ((source, folder, safeName) in todo) {
+            checkCancelled(id)
+            copyToDownloads(context, source, folder, safeName, buffer) { read ->
+                checkCancelled(id)
+                copied += read
+                val pct = ((copied * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                if (pct != lastPct) {
+                    lastPct = pct
+                    updateExport(id, ExportState(active = true, progress = pct / 100f, statusText = "Saving $pct%…"))
+                }
+            }
+        }
+        checkCancelled(id)
+    }
+
+    private fun checkCancelled(id: String) {
+        if (id in cancelledExports) throw CancellationException("Export cancelled")
+    }
+
+    private fun availableBytes(context: Context, file: File): Long = runCatching {
+        val sm = context.getSystemService(StorageManager::class.java)
+        sm.getAllocatableBytes(sm.getUuidForPath(file))
+    }.getOrElse { file.usableSpace }
+
+    private fun alreadyExported(context: Context, folder: String, name: String, size: Long): Boolean {
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        return context.contentResolver.query(
+            collection,
+            arrayOf(MediaStore.Downloads._ID),
+            "${MediaStore.Downloads.RELATIVE_PATH} = ? AND ${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.SIZE} = ?",
+            arrayOf(folder, name, size.toString()),
+            null
+        )?.use { c ->
+            c.moveToFirst() && runCatching {
+                context.contentResolver.openFileDescriptor(ContentUris.withAppendedId(collection, c.getLong(0)), "r")
+                    ?.use { true } ?: false
+            }.getOrDefault(false)
+        } ?: false
+    }
+
+    /** Fast buffered copy via MediaStore; deletes the pending row on failure. */
+    private fun copyToDownloads(
+        context: Context,
+        source: File,
+        folder: String,
+        safeName: String,
+        buffer: ByteArray,
+        onBytes: (Int) -> Unit
+    ) {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-            put(MediaStore.Downloads.MIME_TYPE, mime)
-            put(
-                MediaStore.Downloads.RELATIVE_PATH,
-                "${Environment.DIRECTORY_DOWNLOADS}/KiteTorrent"
-            )
+            put(MediaStore.Downloads.MIME_TYPE, guessMimeType(safeName))
+            put(MediaStore.Downloads.RELATIVE_PATH, folder)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: error("MediaStore insert returned null")
-
+            ?: error("Downloads folder is unavailable")
         try {
-            var copied = 0L
-            var lastPct = -1
             resolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { input ->
+                source.inputStream().use { input ->
                     while (true) {
                         val read = input.read(buffer)
                         if (read <= 0) break
                         out.write(buffer, 0, read)
-                        copied += read
-                        val pctInt = ((copied * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                        if (pctInt != lastPct) {
-                            lastPct = pctInt
-                            onProgress(copied.toFloat() / totalBytes.toFloat())
-                        }
+                        onBytes(read)
                     }
                 }
                 out.flush()
-            } ?: error("Cannot open output stream for $uri")
+            } ?: error("Cannot write to Downloads")
 
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
-            val updatedRows = resolver.update(uri, values, null, null)
-            if (updatedRows <= 0) {
+            if (resolver.update(uri, values, null, null) <= 0) {
                 error("MediaStore failed to finalize file")
             }
-            onProgress(1f)
-            uri
         } catch (t: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             throw t
         }
     }
 
-    /**
-     * Opens a downloaded file in the user's preferred app using FileProvider.
-     */
-    fun openWithExternalApp(context: Context, sourcePath: File): Boolean {
-        val file = resolvePrimaryFile(context, sourcePath) ?: return false
-        val uri = runCatching {
-            FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file
-            )
-        }.getOrNull() ?: return false
+    fun fileExists(context: Context, path: File): Boolean = resolveFile(context, path) != null
 
+    private fun contentUri(context: Context, path: File): Pair<File, Uri>? {
+        val file = resolveFile(context, path) ?: return null
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull() ?: return null
+        return file to uri
+    }
+
+    /** Opens a downloaded file in the user's preferred app using FileProvider. */
+    fun openWithExternalApp(context: Context, sourcePath: File): Boolean {
+        val (file, uri) = contentUri(context, sourcePath) ?: return false
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, guessMimeType(file.name))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -236,24 +346,23 @@ object FileExporter {
         }.getOrDefault(false)
     }
 
-    fun shareFile(context: Context, sourcePath: File): Boolean {
-        val file = resolvePrimaryFile(context, sourcePath) ?: return false
-        val uri = runCatching {
-            FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file
-            )
-        }.getOrNull() ?: return false
-
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = guessMimeType(file.name)
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun shareFiles(context: Context, paths: List<File>): Boolean {
+        val items = paths.take(100).mapNotNull { contentUri(context, it) }
+        if (items.isEmpty()) return false
+        val intent = if (items.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = guessMimeType(items[0].first.name)
+                putExtra(Intent.EXTRA_STREAM, items[0].second)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = items.map { guessMimeType(it.first.name) }.distinct().singleOrNull() ?: "*/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(items.map { it.second }))
+            }
         }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching {
-            context.startActivity(Intent.createChooser(intent, "Share file"))
+            context.startActivity(Intent.createChooser(intent, "Share"))
             true
         }.getOrDefault(false)
     }
@@ -294,12 +403,8 @@ object FileExporter {
         }
     }
 
-    private fun resolvePrimaryFile(context: Context, path: File): File? {
-        if (!path.exists()) return null
-        if (!isInsideAllowedRoots(context, path)) return null
-        val target = if (path.isFile) path else path.walkTopDown().firstOrNull { it.isFile } ?: return null
-        return if (isInsideAllowedRoots(context, target)) target else null
-    }
+    private fun resolveFile(context: Context, path: File): File? =
+        path.takeIf { it.isFile && isInsideAllowedRoots(context, it) }
 
     private fun guessMimeType(fileName: String): String {
         val ext = fileName.substringAfterLast('.', "").lowercase()

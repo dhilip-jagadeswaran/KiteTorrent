@@ -23,11 +23,14 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +42,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,7 +80,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -87,6 +98,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.provider.Settings
+import dev.thelinuxdev.kitetorrent.BuildConfig
 import dev.thelinuxdev.kitetorrent.R
 import dev.thelinuxdev.kitetorrent.data.AppSettings
 import dev.thelinuxdev.kitetorrent.data.ExportState
@@ -94,10 +106,36 @@ import dev.thelinuxdev.kitetorrent.data.FileExporter
 import dev.thelinuxdev.kitetorrent.data.KiteSettings
 import dev.thelinuxdev.kitetorrent.data.ThemeMode
 import dev.thelinuxdev.kitetorrent.data.TransportPreference
+import dev.thelinuxdev.kitetorrent.service.isFinished
+import dev.thelinuxdev.kitetorrent.service.userMessage
 import kotlin.math.roundToInt
 import uniffi.kitetorrent_core.TorrentFile
 import uniffi.kitetorrent_core.TorrentSnapshot
 import uniffi.kitetorrent_core.TorrentState
+import uniffi.kitetorrent_core.validateProxyUrl
+
+/** Screen-reader label for controls drawn without text. */
+fun Modifier.a11y(label: String): Modifier = semantics { contentDescription = label }
+
+/** The real file name, so a torrent called "movie.mkv" can't disguise what it contains. */
+private val TorrentSnapshot.typeName: String
+    get() = primaryFilePath?.substringAfterLast('/') ?: ""
+
+private fun statusText(item: TorrentSnapshot, label: String?, pct: Int): String {
+    val remaining = if (item.totalBytes > item.downloadedBytes) item.totalBytes - item.downloadedBytes else 0uL
+    return when {
+        label != null -> label
+        item.state is TorrentState.Error -> "Error · Tap for details"
+        item.checking && !item.state.isFinished -> "Checking files…"
+        item.state is TorrentState.Completed -> "Completed · Ready in Library"
+        item.state is TorrentState.Paused -> if (item.pendingMagnet != null) "Paused" else "Paused · $pct% complete"
+        item.state is TorrentState.Seeding -> "Seeding · ↑ ${FileExporter.formatSpeed(item.uploadBps)}"
+        item.state is TorrentState.Downloading ->
+            "${FileExporter.formatSpeed(item.downloadBps)} · ${FileExporter.formatEta(remaining, item.downloadBps)} left"
+        item.state is TorrentState.FetchingMetadata -> "Fetching details from peers…"
+        else -> "Connecting · ${item.dhtNodes} DHT nodes"
+    }
+}
 
 enum class FileCategory(val title: String) {
     VIDEOS("Videos"),
@@ -119,7 +157,7 @@ fun categorizeFile(name: String): FileCategory {
 private fun fileBadgeLabel(name: String): String {
     val ext = name.substringAfterLast('.', "").uppercase()
     return when {
-        ext.isEmpty() || ext.length > 4 -> "FILE"
+        ext.isEmpty() || ext.length > 4 || !ext.all { it.isLetterOrDigit() } -> "FILE"
         else -> ext
     }
 }
@@ -222,10 +260,45 @@ fun ThroughputSparkline(
 
 /** Exact Stitch Downloads transfer card. */
 @Composable
+internal fun glassFill(palette: KitePalette = KiteTheme.palette): Color =
+    palette.surface.copy(alpha = if (palette.isDark) 0.72f else 0.78f)
+
+@Composable
+internal fun glassBorder(
+    selected: Boolean = false,
+    palette: KitePalette = KiteTheme.palette
+): BorderStroke = if (selected) {
+    BorderStroke(1.5.dp, palette.primary)
+} else {
+    BorderStroke(
+        width = 1.dp,
+        brush = Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (palette.isDark) 0.18f else 0.85f),
+                palette.outline.copy(alpha = if (palette.isDark) 0.24f else 0.30f)
+            )
+        )
+    )
+}
+
+@Composable
+internal fun Modifier.glassSheen(palette: KitePalette = KiteTheme.palette): Modifier =
+    background(
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (palette.isDark) 0.06f else 0.32f),
+                Color.Transparent
+            )
+        )
+    )
+
+@Composable
 fun DownloadCard(
     item: TorrentSnapshot,
     selected: Boolean,
     exportState: ExportState?,
+    wanted: Boolean,
+    statusLabel: String?,
     onClick: () -> Unit,
     onTogglePauseResume: () -> Unit,
     onRemove: () -> Unit
@@ -236,23 +309,21 @@ fun DownloadCard(
     } else 0f
     val pct = (progress * 100).toInt()
     val isDone = item.state is TorrentState.Completed
-    val isPausedOrError = item.state is TorrentState.Paused || item.state is TorrentState.Error
-    val remaining = if (item.totalBytes > item.downloadedBytes) item.totalBytes - item.downloadedBytes else 0uL
+    val isError = item.state is TorrentState.Error
+    val isPausedOrError = !wanted
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = p.surface,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) p.primary else p.outline.copy(alpha = 0.40f)
-        )
+        shape = RoundedCornerShape(20.dp),
+        color = glassFill(p),
+        border = glassBorder(selected = selected, palette = p)
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier = Modifier.glassSheen(p).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FileTypeBadge(item.name, size = 44.dp)
+                FileTypeBadge(item.typeName, size = 44.dp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.name,
@@ -262,31 +333,32 @@ fun DownloadCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    val sub = when {
-                        exportState?.active == true -> exportState.statusText ?: "Saving…"
-                        isDone -> "Completed · Ready in Library"
-                        item.state is TorrentState.Paused -> "Paused · $pct% complete"
-                        item.state is TorrentState.Error -> "Error · Tap to inspect"
-                        item.state is TorrentState.Seeding -> "Seeding · ↑ ${FileExporter.formatSpeed(item.uploadBps)}"
-                        item.state is TorrentState.Downloading ->
-                            "${FileExporter.formatSpeed(item.downloadBps)} · ${FileExporter.formatEta(remaining, item.downloadBps)} left"
-                        else -> "Connecting · ${item.dhtNodes} DHT nodes"
+                    val exportFailed = exportState?.failed == true
+                    val sub = if (exportState?.active == true || exportFailed) {
+                        exportState?.statusText ?: "Saving…"
+                    } else {
+                        statusText(item, statusLabel, pct)
                     }
                     Text(
                         text = sub,
                         style = KiteFonts.MonoSm,
-                        color = if (exportState?.active == true) p.success else p.textSecondary,
-                        maxLines = 1,
+                        color = when {
+                            exportFailed || (isError && statusLabel == null) -> p.error
+                            exportState?.active == true -> p.success
+                            else -> p.textSecondary
+                        },
+                        maxLines = if (exportFailed) 2 else 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (!isDone) {
+                    if (!isDone || wanted) {
                         Surface(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .clickable(onClick = onTogglePauseResume),
+                                .clickable(role = Role.Button, onClick = onTogglePauseResume)
+                                .a11y(if (isPausedOrError) "Resume" else "Pause"),
                             shape = CircleShape,
                             color = if (isPausedOrError) p.surfaceSubtle else p.primaryContainer
                         ) {
@@ -324,6 +396,7 @@ fun DownloadCard(
                     progress = if (exportState?.active == true) exportState.progress else progress,
                     color = when {
                         isDone || exportState?.active == true -> p.success
+                        isError -> p.error
                         isPausedOrError -> p.outlineStrong
                         else -> p.primary
                     },
@@ -334,7 +407,7 @@ fun DownloadCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${FileExporter.formatBytes(item.downloadedBytes)} of ${FileExporter.formatBytes(item.totalBytes)}",
+                        text = if (item.pendingMagnet != null) "Size unknown" else "${FileExporter.formatBytes(item.downloadedBytes)} of ${FileExporter.formatBytes(item.totalBytes)}",
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = p.textSecondary
                     )
@@ -342,7 +415,10 @@ fun DownloadCard(
                         text = when {
                             exportState?.active == true -> "${(exportState.progress * 100).toInt()}% saved"
                             isDone -> "100% · Done"
+                            isError -> "Failed"
                             isPausedOrError -> "Paused"
+                            item.pendingMagnet != null -> ""
+                            item.state is TorrentState.Paused -> "$pct%"
                             else -> "$pct% · ${item.connectedPeers} peers"
                         },
                         style = KiteFonts.MonoSm,
@@ -443,10 +519,10 @@ fun EmptyFirstRunView(
 fun LibraryScreen(
     items: List<TorrentSnapshot>,
     exports: Map<String, ExportState>,
-    onOpen: (String) -> Unit,
-    onShare: (String) -> Unit,
+    onOpen: (TorrentSnapshot) -> Unit,
+    onShare: (TorrentSnapshot) -> Unit,
     onShowInDownloads: () -> Unit,
-    onSave: (TorrentSnapshot, String) -> Unit,
+    onSave: (TorrentSnapshot) -> Unit,
     onRemove: (TorrentSnapshot) -> Unit
 ) {
     val p = KiteTheme.palette
@@ -486,7 +562,7 @@ fun LibraryScreen(
         return
     }
 
-    val grouped = items.groupBy { categorizeFile(it.name) }
+    val grouped = items.groupBy { categorizeFile(it.typeName) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -537,13 +613,13 @@ fun LibraryScreen(
                         val exp = exports[item.id]
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            color = p.surface,
-                            border = BorderStroke(1.dp, p.outline.copy(alpha = 0.40f))
+                            shape = RoundedCornerShape(20.dp),
+                            color = glassFill(p),
+                            border = glassBorder(palette = p)
                         ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(modifier = Modifier.glassSheen(p).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    FileTypeBadge(item.name, size = 40.dp)
+                                    FileTypeBadge(item.typeName, size = 40.dp)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = item.name,
@@ -553,13 +629,17 @@ fun LibraryScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = if (exp?.active == true) {
-                                                exp.statusText ?: "Saving…"
-                                            } else {
-                                                "${FileExporter.formatBytes(item.totalBytes)} · Completed"
+                                            text = exp?.statusText ?: buildString {
+                                                append(FileExporter.formatBytes(item.totalBytes))
+                                                if (item.fileCount > 1u) append(" · ${item.fileCount} files")
+                                                append(" · Completed")
                                             },
                                             style = KiteFonts.MonoSm,
-                                            color = if (exp?.active == true) p.success else p.textSecondary
+                                            color = when {
+                                                exp == null -> p.textSecondary
+                                                exp.failed -> p.error
+                                                else -> p.success
+                                            }
                                         )
                                     }
                                     IconButton(onClick = { onRemove(item) }) {
@@ -573,24 +653,24 @@ fun LibraryScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    item.primaryFilePath?.let { path ->
+                                    if (item.primaryFilePath != null) {
                                         ActionChip(
-                                            label = "Open",
+                                            label = if (item.fileCount > 1u) "Files" else "Open",
                                             filled = true,
                                             leading = { OpenInNewGlyph(color = p.onPrimaryContainer, size = 15.dp) },
-                                            onClick = { onOpen(path) }
+                                            onClick = { onOpen(item) }
                                         )
                                         ActionChip(
                                             label = "Share",
                                             filled = false,
                                             leading = { ShareGlyph(color = p.textPrimary, size = 15.dp) },
-                                            onClick = { onShare(path) }
+                                            onClick = { onShare(item) }
                                         )
                                         ActionChip(
-                                            label = if (exp?.active == true) "Saving…" else "Save copy",
+                                            label = if (exp?.active == true) "Saving…" else "Save to Downloads",
                                             filled = false,
                                             enabled = exp?.active != true,
-                                            onClick = { onSave(item, path) }
+                                            onClick = { onSave(item) }
                                         )
                                     }
                                     ActionChip(
@@ -622,7 +702,7 @@ private fun ActionChip(
     Surface(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(999.dp),
         color = when {
             !enabled -> p.surfaceSubtle.copy(alpha = 0.5f)
@@ -653,25 +733,27 @@ fun InspectorPane(
     exportState: ExportState?,
     speedHistory: List<ULong>,
     files: List<TorrentFile>,
+    wanted: Boolean,
+    statusLabel: String?,
     expanded: Boolean = false,
     onToggleExpand: (() -> Unit)? = null,
     onClose: (() -> Unit)? = null,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onOpen: (String) -> Unit,
-    onShare: (String) -> Unit,
-    onExport: (String) -> Unit,
+    onShare: () -> Unit,
+    onExport: () -> Unit,
     onLoadFiles: () -> Unit,
+    onSelectFiles: (List<UInt>) -> Unit,
     onRemove: () -> Unit,
-    scrollable: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val p = KiteTheme.palette
     Surface(
-        modifier = if (scrollable) modifier.fillMaxSize() else modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = p.surface,
-        border = BorderStroke(1.dp, p.outline.copy(alpha = 0.40f))
+        modifier = modifier.fillMaxSize(),
+        shape = RoundedCornerShape(20.dp),
+        color = glassFill(p),
+        border = glassBorder(palette = p)
     ) {
         if (item == null) {
             Column(
@@ -691,17 +773,12 @@ fun InspectorPane(
         val progress = if (item.totalBytes > 0uL) {
             (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
         } else 0f
-        val isSeeding = item.state is TorrentState.Seeding
-        val isDone = item.state is TorrentState.Completed || isSeeding
-        val isPausedOrError = item.state is TorrentState.Paused || item.state is TorrentState.Error
+        val isDone = item.state.isFinished
+        val isError = item.state is TorrentState.Error
         val remaining = if (item.totalBytes > item.downloadedBytes) item.totalBytes - item.downloadedBytes else 0uL
 
         Column(
-            modifier = (if (scrollable) {
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            } else {
-                Modifier.fillMaxWidth()
-            }).padding(20.dp),
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (onToggleExpand != null || onClose != null) {
@@ -721,7 +798,8 @@ fun InspectorPane(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
-                                    .clickable(onClick = onToggleExpand),
+                                    .clickable(role = Role.Button, onClick = onToggleExpand)
+                                    .a11y(if (expanded) "Collapse" else "Expand"),
                                 shape = CircleShape,
                                 color = p.surfaceSubtle
                             ) {
@@ -739,7 +817,8 @@ fun InspectorPane(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
-                                    .clickable(onClick = onClose),
+                                    .clickable(role = Role.Button, onClick = onClose)
+                                    .a11y("Close details"),
                                 shape = CircleShape,
                                 color = p.surfaceSubtle
                             ) {
@@ -752,7 +831,7 @@ fun InspectorPane(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                FileTypeBadge(item.name, size = 48.dp)
+                FileTypeBadge(item.typeName, size = 48.dp)
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -763,9 +842,14 @@ fun InspectorPane(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${(progress * 100).toInt()}% · ${FileExporter.formatBytes(item.downloadedBytes)} / ${FileExporter.formatBytes(item.totalBytes)}",
+                        text = if (item.pendingMagnet != null) "Size unknown" else "${(progress * 100).toInt()}% · ${FileExporter.formatBytes(item.downloadedBytes)} / ${FileExporter.formatBytes(item.totalBytes)}",
                         style = KiteFonts.MonoSm,
                         color = p.textSecondary
+                    )
+                    Text(
+                        text = statusText(item, statusLabel, (progress * 100).toInt()),
+                        style = KiteFonts.MonoSm,
+                        color = if (isError) p.error else p.textSecondary
                     )
                 }
             }
@@ -773,14 +857,14 @@ fun InspectorPane(
             PillProgressBar(progress = progress, color = if (isDone) p.success else p.primary, height = 8.dp)
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (isSeeding) {
+                if (isDone && wanted) {
                     Button(onClick = onPause) { Text("Stop seeding") }
                 } else if (!isDone) {
-                    if (isPausedOrError) {
+                    if (!wanted) {
                         Button(onClick = onResume) {
                             PlayIcon(color = p.onPrimary, size = 14.dp)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Resume")
+                            Text(if (isError) "Retry" else "Resume")
                         }
                     } else {
                         Button(onClick = onPause) {
@@ -790,17 +874,15 @@ fun InspectorPane(
                         }
                     }
                 }
-                item.primaryFilePath?.let { path ->
-                    if (isDone) {
-                        Button(onClick = { onOpen(path) }) { Text("Open") }
-                        FilledTonalButton(onClick = { onShare(path) }) { Text("Share") }
-                        OutlinedButton(
-                            onClick = { onExport(path) },
-                            enabled = exportState?.active != true
-                        ) {
-                            Text(if (exportState?.active == true) "Saving ${(exportState.progress * 100).toInt()}%" else "Save")
-                        }
+                if (isDone) {
+                    if (item.fileCount <= 1u) {
+                        item.primaryFilePath?.let { path -> Button(onClick = { onOpen(path) }) { Text("Open") } }
                     }
+                    FilledTonalButton(onClick = onShare) { Text("Share") }
+                    OutlinedButton(onClick = onExport, enabled = exportState?.active != true) {
+                        Text(if (exportState?.active == true) "Saving ${(exportState.progress * 100).toInt()}%" else "Save")
+                    }
+                    if (!wanted) OutlinedButton(onClick = onResume) { Text("Start seeding") }
                 }
                 IconButton(onClick = onRemove) {
                     Icon(Icons.Rounded.Delete, contentDescription = "Remove", tint = p.error)
@@ -810,11 +892,11 @@ fun InspectorPane(
             exportState?.let { exp ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = p.successContainer,
+                    color = if (exp.failed) p.errorContainer else p.successContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        Text(exp.statusText ?: "Saving…", style = KiteFonts.MonoSm, color = p.onSuccessContainer)
+                        Text(exp.statusText ?: "Saving…", style = KiteFonts.MonoSm, color = if (exp.failed) p.error else p.onSuccessContainer)
                         if (exp.active) {
                             Spacer(modifier = Modifier.height(6.dp))
                             PillProgressBar(exp.progress, p.success, p.surface, 4.dp)
@@ -822,6 +904,20 @@ fun InspectorPane(
                     }
                 }
             }
+
+            val fileList: @Composable () -> Unit = {
+                HorizontalDivider(color = p.outline.copy(alpha = 0.25f))
+                FileList(
+                    id = item.id,
+                    files = files,
+                    pending = item.pendingMagnet != null,
+                    canEdit = !isError && !item.checking && exportState?.active != true,
+                    onLoadFiles = onLoadFiles,
+                    onOpen = onOpen,
+                    onSelectFiles = onSelectFiles
+                )
+            }
+            if (isDone) fileList()
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MetricBox("Download", FileExporter.formatSpeed(item.downloadBps), p.primary, Modifier.weight(1f))
@@ -854,25 +950,109 @@ fun InspectorPane(
             }
 
             item.diagnosticHint?.let { hint ->
-                Surface(shape = RoundedCornerShape(12.dp), color = p.primaryContainer, modifier = Modifier.fillMaxWidth()) {
-                    Text(hint, style = MaterialTheme.typography.bodySmall, color = p.onPrimaryContainer, modifier = Modifier.padding(12.dp))
+                Surface(shape = RoundedCornerShape(12.dp), color = if (isError) p.errorContainer else p.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text(hint, style = MaterialTheme.typography.bodySmall, color = if (isError) p.error else p.onPrimaryContainer, modifier = Modifier.padding(12.dp))
                 }
             }
 
-            HorizontalDivider(color = p.outline.copy(alpha = 0.25f))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Files", style = MaterialTheme.typography.labelLarge, color = p.textPrimary)
-                if (files.isEmpty()) TextButton(onClick = onLoadFiles) { Text("Load files") }
-            }
-            files.forEach { f ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(f.path, style = MaterialTheme.typography.bodySmall, color = p.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
-                    Text(FileExporter.formatBytes(f.sizeBytes), style = KiteFonts.MonoSm, color = p.textSecondary)
-                }
-            }
+            if (!isDone) fileList()
             Spacer(modifier = Modifier.height(72.dp))
         }
     }
+}
+
+@Composable
+private fun FileList(
+    id: String,
+    files: List<TorrentFile>,
+    pending: Boolean,
+    canEdit: Boolean,
+    onLoadFiles: () -> Unit,
+    onOpen: (String) -> Unit,
+    onSelectFiles: (List<UInt>) -> Unit
+) {
+    val p = KiteTheme.palette
+    var draft by remember(id) { mutableStateOf<Set<UInt>?>(null) }
+    val picked = draft
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            if (files.size > 1) "Files (${files.count { it.selected }} of ${files.size})" else "Files",
+            style = MaterialTheme.typography.labelLarge,
+            color = p.textPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        when {
+            pending -> Unit
+            files.isEmpty() -> TextButton(onClick = onLoadFiles) { Text("Load files") }
+            picked != null -> {
+                TextButton(onClick = { draft = null }) { Text("Cancel") }
+                TextButton(
+                    enabled = picked.isNotEmpty(),
+                    onClick = {
+                        onSelectFiles(picked.toList())
+                        draft = null
+                    }
+                ) { Text("Apply") }
+            }
+            files.size > 1 && canEdit -> TextButton(
+                onClick = { draft = files.filter { it.selected }.map { it.index }.toSet() }
+            ) { Text("Choose") }
+        }
+    }
+    if (pending) {
+        Text("The file list appears once peers send it.", style = MaterialTheme.typography.bodySmall, color = p.textSecondary)
+        return
+    }
+    if (picked != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionChip("All", filled = false) { draft = files.map { it.index }.toSet() }
+            ActionChip("None", filled = false) { draft = emptySet() }
+        }
+    }
+    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+        items(files, key = { it.index.toInt() }) { f ->
+            val openable = picked == null && f.selected && f.complete
+            val action = when {
+                picked != null -> Modifier.toggleable(value = f.index in picked, role = Role.Checkbox) { on ->
+                    draft = if (on) picked + f.index else picked - f.index
+                }
+                openable -> Modifier.clickable(onClickLabel = "Open", role = Role.Button) { onOpen(f.absolutePath) }
+                else -> Modifier
+            }
+            Row(
+                Modifier.fillMaxWidth().then(action).heightIn(min = 44.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (picked != null) Checkbox(checked = f.index in picked, onCheckedChange = null)
+                Text(
+                    f.path,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (f.selected || picked != null) p.textPrimary else p.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    if (!f.selected && picked == null) "Skipped" else FileExporter.formatBytes(f.sizeBytes),
+                    style = KiteFonts.MonoSm,
+                    color = p.textSecondary
+                )
+                if (openable) OpenInNewGlyph(color = p.primary, size = 15.dp)
+            }
+        }
+    }
+}
+
+/** Hides the password in scheme://user:password@host. */
+private val MaskProxyPassword = VisualTransformation { text ->
+    val s = text.text
+    val start = s.indexOf("://") + 3
+    val at = s.lastIndexOf('@')
+    val colon = s.indexOf(':', start)
+    val masked = if (start < 3 || at < 0 || colon < 0 || colon > at) s
+    else s.substring(0, colon + 1) + "•".repeat(at - colon - 1) + s.substring(at)
+    TransformedText(AnnotatedString(masked), OffsetMapping.Identity)
 }
 
 @Composable
@@ -902,8 +1082,8 @@ fun SettingsScreen(
     var showBatteryDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var proxyDraft by remember(settings.proxyUrl) { mutableStateOf(settings.proxyUrl) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var proxyDraft by rememberSaveable(settings.proxyUrl) { mutableStateOf(settings.proxyUrl) }
     var proxyError by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -970,14 +1150,14 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(12.dp))
             PrefSwitchRow(
                 title = "Auto-save completed files",
-                subtitle = "Export finished downloads to public storage.",
+                subtitle = "Copy finished downloads to Downloads/KiteTorrent. The copy uses extra storage.",
                 checked = settings.autoSaveOnComplete,
                 onCheckedChange = { v -> onUpdate { it.copy(autoSaveOnComplete = v) } }
             )
             HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 12.dp))
             PrefSwitchRow(
                 title = "Stop seeding on complete",
-                subtitle = "Shut down engine at 100% to save battery.",
+                subtitle = "Stop at 100% to save battery. When off, seeding ends after 2 hours or a ratio of 2.",
                 checked = settings.stopSeedingOnComplete,
                 onCheckedChange = { v -> onUpdate { it.copy(stopSeedingOnComplete = v) } }
             )
@@ -992,16 +1172,30 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(12.dp))
             PrefSwitchRow(
                 title = "Wi-Fi only downloads",
-                subtitle = "Pause active transfers automatically on cellular data.",
+                subtitle = "Wait for an unmetered connection before transferring.",
                 checked = settings.wifiOnly,
                 onCheckedChange = { v -> onUpdate { it.copy(wifiOnly = v) } }
             )
             HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 12.dp))
             PrefSwitchRow(
                 title = "Enable DHT",
-                subtitle = "Discover peers without trackers (next engine start).",
+                subtitle = "Discover peers without trackers.",
                 checked = settings.enableDht,
                 onCheckedChange = { v -> onUpdate { it.copy(enableDht = v) } }
+            )
+            HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 12.dp))
+            PrefSwitchRow(
+                title = "Extra public trackers",
+                subtitle = "Ask seven well-known trackers for more peers. Never used for private torrents.",
+                checked = settings.extraTrackers,
+                onCheckedChange = { v -> onUpdate { it.copy(extraTrackers = v) } }
+            )
+            HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 12.dp))
+            PrefSwitchRow(
+                title = "Require VPN",
+                subtitle = "Transfer only through a VPN and stop if it disconnects.",
+                checked = settings.requireVpn,
+                onCheckedChange = { v -> onUpdate { it.copy(requireVpn = v) } }
             )
             HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 12.dp))
             Row(
@@ -1054,7 +1248,7 @@ fun SettingsScreen(
                 Text("Peer limit per torrent", style = MaterialTheme.typography.titleSmall, color = p.textPrimary)
                 Spacer(modifier = Modifier.height(6.dp))
                 SegmentedChoices(
-                    options = listOf(100 to "100", 200 to "200", 250 to "250", 350 to "350"),
+                    options = listOf(50 to "50", 100 to "100", 200 to "200", 250 to "250", 350 to "350"),
                     selected = settings.peerLimit,
                     onSelect = { v -> onUpdate { it.copy(peerLimit = v) } }
                 )
@@ -1080,7 +1274,7 @@ fun SettingsScreen(
                 HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 12.dp))
                 PrefSwitchRow(
                     title = "Local Service Discovery (LSD)",
-                    subtitle = "Find peers on the same Wi-Fi LAN.",
+                    subtitle = "Find peers on the same network. Others on it can see what you download.",
                     checked = settings.enableLsd,
                     onCheckedChange = { v -> onUpdate { it.copy(enableLsd = v) } }
                 )
@@ -1109,10 +1303,11 @@ fun SettingsScreen(
                     },
                     placeholder = { Text("socks5://127.0.0.1:9050", style = KiteFonts.MonoSm) },
                     singleLine = true,
+                    visualTransformation = MaskProxyPassword,
                     isError = proxyError != null,
                     supportingText = {
                         Text(
-                            proxyError ?: "Applies on next engine start. Only socks5:// is allowed; disables DHT, LSD, UPnP & inbound ports to prevent IP leaks.",
+                            proxyError ?: "socks5:// or socks5h://. Applies immediately. UDP trackers, DHT, LSD, UPnP and inbound ports are off while set, to prevent IP leaks.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     },
@@ -1131,20 +1326,20 @@ fun SettingsScreen(
                     ) { Text("Clear") }
                     Button(
                         onClick = {
-                            val trimmed = proxyDraft.trim()
-                            if (trimmed.isNotEmpty() && !trimmed.startsWith("socks5://", ignoreCase = true)) {
-                                proxyError = "Must start with socks5://"
-                            } else {
-                                proxyError = null
-                                onUpdate { it.copy(proxyUrl = trimmed) }
-                            }
+                            runCatching { validateProxyUrl(proxyDraft.trim()) }
+                                .onSuccess { url ->
+                                    proxyError = null
+                                    proxyDraft = url
+                                    onUpdate { it.copy(proxyUrl = url) }
+                                }
+                                .onFailure { proxyError = it.userMessage("Invalid proxy address") }
                         },
                         shape = RoundedCornerShape(999.dp)
                     ) { Text("Save proxy") }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    "Protocol & peer changes apply the next time the engine starts.",
+                    "Changes apply immediately and briefly restart active transfers.",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.textSecondary
                 )
@@ -1221,7 +1416,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("KiteTorrent for Android", style = MaterialTheme.typography.titleSmall, color = p.textPrimary)
-                    Text("v0.1.0", style = KiteFonts.MonoSm, color = p.textSecondary)
+                    Text("v${BuildConfig.VERSION_NAME}", style = KiteFonts.MonoSm, color = p.textSecondary)
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -1245,7 +1440,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(
-                        "Applies live to the Rust engine with no restart. Set to 0 for max throttle (Unlimited).",
+                        "Applies immediately. Slide fully right for unlimited. BitTorrent always uploads some data while downloading.",
                         style = MaterialTheme.typography.bodySmall,
                         color = p.textSecondary
                     )
@@ -1255,9 +1450,10 @@ fun SettingsScreen(
                             Text(AppSettings.formatLimit(dl), style = KiteFonts.MonoSm, color = p.primary)
                         }
                         Slider(
-                            value = dl,
-                            onValueChange = { dl = (it * 2f).roundToInt() / 2f },
-                            valueRange = 0f..50f
+                            value = AppSettings.limitStepIndex(dl).toFloat(),
+                            onValueChange = { dl = AppSettings.LIMIT_STEPS[it.roundToInt()] },
+                            valueRange = 0f..AppSettings.LIMIT_STEPS.lastIndex.toFloat(),
+                            steps = AppSettings.LIMIT_STEPS.size - 2
                         )
                     }
                     Column {
@@ -1266,9 +1462,10 @@ fun SettingsScreen(
                             Text(AppSettings.formatLimit(ul), style = KiteFonts.MonoSm, color = p.primary)
                         }
                         Slider(
-                            value = ul,
-                            onValueChange = { ul = (it * 2f).roundToInt() / 2f },
-                            valueRange = 0f..25f
+                            value = AppSettings.limitStepIndex(ul).toFloat(),
+                            onValueChange = { ul = AppSettings.LIMIT_STEPS[it.roundToInt()] },
+                            valueRange = 0f..AppSettings.LIMIT_STEPS.lastIndex.toFloat(),
+                            steps = AppSettings.LIMIT_STEPS.size - 2
                         )
                     }
                 }
@@ -1349,11 +1546,11 @@ fun SettingsScreen(
             title = { Text("Open Source & Build", style = MaterialTheme.typography.titleMedium, color = p.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DialogMetricRow("KiteTorrent for Android", "v0.1.3")
+                    DialogMetricRow("KiteTorrent for Android", "v${BuildConfig.VERSION_NAME}")
                     Spacer(modifier = Modifier.height(4.dp))
                     Text("Apache License 2.0", style = MaterialTheme.typography.titleSmall, color = p.textPrimary)
                     Text(
-                        "No trackers, no telemetry, no ads, and zero All Files Access permission.",
+                        "No analytics, no telemetry, no ads, and zero All Files Access permission. Like any BitTorrent client, KiteTorrent shares your IP address with peers and trackers, and peer traffic is not encrypted. Use a VPN or SOCKS5 proxy to hide your address.",
                         style = MaterialTheme.typography.bodySmall,
                         color = p.textSecondary
                     )
@@ -1427,11 +1624,11 @@ private fun SettingsCard(content: @Composable () -> Unit) {
     val p = KiteTheme.palette
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = p.surface,
-        border = BorderStroke(1.dp, p.outline.copy(alpha = 0.40f))
+        shape = RoundedCornerShape(20.dp),
+        color = glassFill(p),
+        border = glassBorder(palette = p)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) { content() }
+        Column(modifier = Modifier.glassSheen(p).padding(16.dp)) { content() }
     }
 }
 
@@ -1519,6 +1716,7 @@ private fun PrefSwitchRow(
 @Composable
 fun AddTorrentSheet(
     magnetInput: String,
+    error: String?,
     onMagnetChange: (String) -> Unit,
     onPasteClipboard: () -> Unit,
     onImportFile: () -> Unit,
@@ -1552,7 +1750,9 @@ fun AddTorrentSheet(
             OutlinedTextField(
                 value = magnetInput,
                 onValueChange = onMagnetChange,
-                label = { Text("Magnet link") },
+                label = { Text("Magnet link or info hash") },
+                isError = error != null,
+                supportingText = error?.let { { Text(it) } },
                 placeholder = { Text("magnet:?xt=urn:btih:…") },
                 maxLines = 4,
                 shape = RoundedCornerShape(12.dp),

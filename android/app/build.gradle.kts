@@ -37,8 +37,8 @@ android {
         applicationId = "dev.thelinuxdev.kitetorrent"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.1.4"
     }
 
     signingConfigs {
@@ -90,6 +90,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -116,4 +117,6 @@ dependencies {
 
     // Android platform trust-store support for rustls-platform-verifier inside librqbit
     implementation("org.rustls:rustls-platform-verifier:0.2.0")
+
+    testImplementation("junit:junit:4.13.2")
 }

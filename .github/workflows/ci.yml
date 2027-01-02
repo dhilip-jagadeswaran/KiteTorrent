@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   rust-core:
-    name: Rust Lint, Test & Security Audit
+    name: Rust Lint & Test
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -28,6 +28,44 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Unit tests
         run: cargo test
+
+  android:
+    name: Android Build & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Build native core
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash scripts/build-android-core.sh
+      - name: Check generated bindings are current
+        run: git diff --exit-code -- android/app/src/main/java/uniffi
+      - name: Unit tests and debug build
+        working-directory: android
+        run: gradle testDebugUnitTest assembleDebug
+
+  audit:
+    name: Dependency Security Audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
       - name: Cargo security advisory audit
