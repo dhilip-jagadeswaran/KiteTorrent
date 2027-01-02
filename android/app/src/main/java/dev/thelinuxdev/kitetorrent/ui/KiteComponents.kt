@@ -105,6 +105,7 @@ import dev.thelinuxdev.kitetorrent.data.ExportState
 import dev.thelinuxdev.kitetorrent.data.FileExporter
 import dev.thelinuxdev.kitetorrent.data.KiteSettings
 import dev.thelinuxdev.kitetorrent.data.ThemeMode
+import dev.thelinuxdev.kitetorrent.data.EncryptionPreference
 import dev.thelinuxdev.kitetorrent.data.TransportPreference
 import dev.thelinuxdev.kitetorrent.service.isFinished
 import dev.thelinuxdev.kitetorrent.service.userMessage
@@ -129,9 +130,12 @@ private fun statusText(item: TorrentSnapshot, label: String?, pct: Int): String 
         item.checking && !item.state.isFinished -> "Checking files…"
         item.state is TorrentState.Completed -> "Completed · Ready in Library"
         item.state is TorrentState.Paused -> if (item.pendingMagnet != null) "Paused" else "Paused · $pct% complete"
-        item.state is TorrentState.Seeding -> "Seeding · ↑ ${FileExporter.formatSpeed(item.uploadBps)}"
-        item.state is TorrentState.Downloading ->
-            "${FileExporter.formatSpeed(item.downloadBps)} · ${FileExporter.formatEta(remaining, item.downloadBps)} left"
+        item.state is TorrentState.Seeding -> "Seeding · ↑ ${FileExporter.formatSpeed(item.uploadBps)} · ${item.connectedPeers}p"
+        item.state is TorrentState.Downloading -> if (item.downloadBps == 0uL && item.connectedPeers == 0u) {
+            "Stalled · 0 peers · ${item.dhtNodes} DHT"
+        } else {
+            "${FileExporter.formatSpeed(item.downloadBps)} · ${FileExporter.formatEta(remaining, item.downloadBps)} · ${item.connectedPeers}p"
+        }
         item.state is TorrentState.FetchingMetadata -> "Fetching details from peers…"
         else -> "Connecting · ${item.dhtNodes} DHT nodes"
     }
@@ -374,7 +378,7 @@ fun DownloadCard(
                         text = item.name,
                         style = MaterialTheme.typography.titleSmall,
                         color = p.textPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
@@ -396,41 +400,52 @@ fun DownloadCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (!isDone || wanted) {
-                        Surface(
+                        Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button, onClick = onTogglePauseResume)
                                 .a11y(if (isPausedOrError) "Resume" else "Pause"),
-                            shape = CircleShape,
-                            color = if (isPausedOrError) p.surfaceSubtle else p.primaryContainer
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (isPausedOrError) {
-                                    PlayIcon(color = p.textPrimary, size = 16.dp)
-                                } else {
-                                    PauseIcon(color = p.onPrimaryContainer, size = 16.dp)
+                            Surface(
+                                modifier = Modifier.size(38.dp),
+                                shape = CircleShape,
+                                color = if (isPausedOrError) p.surfaceSubtle else p.primaryContainer
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isPausedOrError) {
+                                        PlayIcon(color = p.textPrimary, size = 16.dp)
+                                    } else {
+                                        PauseIcon(color = p.onPrimaryContainer, size = 16.dp)
+                                    }
                                 }
                             }
                         }
                     }
-                    Surface(
+                    Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onRemove),
-                        shape = CircleShape,
-                        color = p.surfaceSubtle
+                            .clickable(role = Role.Button, onClick = onRemove)
+                            .a11y("Remove"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.Delete,
-                                contentDescription = "Remove",
-                                tint = p.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        Surface(
+                            modifier = Modifier.size(38.dp),
+                            shape = CircleShape,
+                            color = p.surfaceSubtle
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = null,
+                                    tint = p.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -837,38 +852,48 @@ fun InspectorPane(
                         style = MaterialTheme.typography.labelMedium,
                         color = p.textSecondary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                         if (onToggleExpand != null) {
-                            Surface(
+                            Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button, onClick = onToggleExpand)
                                     .a11y(if (expanded) "Collapse" else "Expand"),
-                                shape = CircleShape,
-                                color = p.surfaceSubtle
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (expanded) {
-                                        CollapseSplitGlyph(color = p.textPrimary, size = 16.dp)
-                                    } else {
-                                        ExpandGlyph(color = p.textPrimary, size = 16.dp)
+                                Surface(
+                                    modifier = Modifier.size(34.dp),
+                                    shape = CircleShape,
+                                    color = p.surfaceSubtle
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (expanded) {
+                                            CollapseSplitGlyph(color = p.textPrimary, size = 16.dp)
+                                        } else {
+                                            ExpandGlyph(color = p.textPrimary, size = 16.dp)
+                                        }
                                     }
                                 }
                             }
                         }
                         if (onClose != null) {
-                            Surface(
+                            Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button, onClick = onClose)
                                     .a11y("Close details"),
-                                shape = CircleShape,
-                                color = p.surfaceSubtle
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    CloseGlyph(color = p.textPrimary, size = 16.dp)
+                                Surface(
+                                    modifier = Modifier.size(34.dp),
+                                    shape = CircleShape,
+                                    color = p.surfaceSubtle
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        CloseGlyph(color = p.textPrimary, size = 16.dp)
+                                    }
                                 }
                             }
                         }
@@ -1316,6 +1341,17 @@ fun SettingsScreen(
                     onSelect = { v -> onUpdate { it.copy(transport = v) } }
                 )
 
+                Spacer(modifier = Modifier.height(12.dp))
+                Text("Peer encryption", style = MaterialTheme.typography.titleSmall, color = p.textPrimary)
+                Spacer(modifier = Modifier.height(6.dp))
+                SegmentedChoices(
+                    options = EncryptionPreference.entries.map { it to it.label },
+                    selected = settings.encryption,
+                    onSelect = { v -> onUpdate { it.copy(encryption = v) } }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(settings.encryption.summary, style = MaterialTheme.typography.bodySmall, color = p.textSecondary)
+
                 HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 12.dp))
                 PrefSwitchRow(
                     title = "Local Service Discovery (LSD)",
@@ -1595,7 +1631,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text("Apache License 2.0", style = MaterialTheme.typography.titleSmall, color = p.textPrimary)
                     Text(
-                        "No analytics, no telemetry, no ads, and zero All Files Access permission. Like any BitTorrent client, KiteTorrent shares your IP address with peers and trackers. Peer traffic is encrypted when the other peer supports it, but that only obscures it. Use a VPN or SOCKS5 proxy to hide your address.",
+                        "No analytics, no telemetry, no ads, and zero All Files Access permission. Like any BitTorrent client, KiteTorrent shares your IP address with peers and trackers. Peer encryption only obscures traffic. Use a VPN or SOCKS5 proxy to hide your address.",
                         style = MaterialTheme.typography.bodySmall,
                         color = p.textSecondary
                     )
