@@ -25,7 +25,7 @@ A second review of `v0.1.3` found the issues below. Each is fixed in `v0.1.4`.
 
 **Still open:** `cargo audit` skips the vendored crates.
 
-## Peer encryption (after `v0.1.4`)
+## Peer encryption (`v0.1.5`)
 
 The vendored `librqbit` now supports MSE/PE. Outgoing connections try encryption first and fall back to plaintext. Incoming connections accept both, and full RC4 is chosen when the peer offers it.
 
